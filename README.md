@@ -55,6 +55,8 @@ The automated tests included in six of the patches have not been run.
 | [`silence_duration.patch`](#silence-duration) | Lets you choose how long a dismissed alarm stays silent |
 | [`silence_everything.patch`](#silence-everything) | Silences every alarm for a set time, behind Face ID |
 
+There is also an optional build file, [`build_trio.yml`](#restart-the-build-when-github-has-no-mac), which restarts the build by itself when GitHub has no Mac free. It isn't a patch and is installed differently.
+
 ---
 
 ### Home Screen pod timer
