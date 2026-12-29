@@ -39,7 +39,7 @@ index 000000000..bd87c7b2b
 +
 +            Section {} footer: {
 +                Text(
-+                    "Vibrate While Silenced keeps showing the notification, with vibration instead of sound. Glucose alarms repeat it at each reading that is still out of range.\n\nSnooze All Alarms is separate and still silences alarms completely."
++                    "Vibrate While Silenced keeps showing the notification, with vibration instead of sound. Glucose alarms repeat it at each reading that is still out of range.\n\nSnooze All Alarms is separate."
 +                )
 +            }
 +        }

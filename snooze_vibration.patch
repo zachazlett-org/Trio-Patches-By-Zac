@@ -1,0 +1,227 @@
+diff --git a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
+index 53b34822f..cd80f1f92 100644
+--- a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
++++ b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
+@@ -33,2 +33,4 @@ final class GlucoseAlertCoordinator: Injectable {
+     private var subscriptions = Set<AnyCancellable>()
++    /// Alarms that only vibrated because of Snooze All. Evaluation queue only.
++    private var vibratedDuringSnooze: Set<UUID> = []
+     @SyncAccess private var alertsSnapshot: [GlucoseAlert] = []
+@@ -412,3 +414,11 @@ final class GlucoseAlertCoordinator: Injectable {
+         dispatchPrecondition(condition: .onQueue(evaluationQueue))
++        // Once the snooze is over, an alarm that only vibrated must sound.
++        if vibratedDuringSnooze.contains(alarm.id), !SnoozeVibration.isSnoozed() {
++            vibratedDuringSnooze.remove(alarm.id)
++            retractIfFiring(alarm)
++        }
+         guard !firingAlertIDs.contains(alarm.id) else { return }
++        if SnoozeVibration.isSnoozed(), SnoozeVibration.applies(to: alarm.type, isCritical: alarm.overridesSilenceAndDND) {
++            vibratedDuringSnooze.insert(alarm.id)
++        }
+         firingAlertIDs.insert(alarm.id)
+@@ -523,3 +533,3 @@ final class GlucoseAlertCoordinator: Injectable {
+         guard let until = alarm.snoozedUntil else { return false }
+-        return until > date
++        return until > date && !SnoozeVibration.overrules(snoozedUntil: until, at: date)
+     }
+diff --git a/Trio/Sources/Services/Alerts/SnoozeVibration.swift b/Trio/Sources/Services/Alerts/SnoozeVibration.swift
+new file mode 100644
+index 000000000..6bdb55acc
+--- /dev/null
++++ b/Trio/Sources/Services/Alerts/SnoozeVibration.swift
+@@ -0,0 +1,63 @@
++import Foundation
++import LoopKit
++
++/// Lets alarms vibrate during Snooze All Alarms instead of dropping them.
++///
++/// Only what the snooze would have silenced changes. Alarms that sound through it, such
++/// as Urgent Low with Override Silence & Focus on, still sound. Off by default.
++///
++/// Uses the `.vibrate` alert sound, which needs vibration_alarms.patch to be felt.
++enum SnoozeVibration {
++    static let key = "trio.snoozeAll.vibrates"
++    private static let snoozeUntilKey = "UserNotificationsManager.snoozeUntilDate"
++
++    static func isOn(defaults: UserDefaults = .standard) -> Bool {
++        defaults.bool(forKey: key)
++    }
++
++    static func isSnoozed(at date: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
++        guard let until = defaults.object(forKey: snoozeUntilKey) as? Date else { return false }
++        return until > date
++    }
++
++    /// Whether the alert must vibrate instead of being dropped.
++    /// - Parameter isSnoozed: Snooze All Alarms is on when the alert is due.
++    static func applies(to alert: Alert, isSnoozed: Bool, defaults: UserDefaults = .standard) -> Bool {
++        guard isSnoozed, alert.identifier != .mealTimeReminderEat else { return false }
++        let isCritical = alert.interruptionLevel == .critical
++        guard let type = GlucoseAlertType(slug: alert.identifier.alertIdentifier) else {
++            return isOn(defaults: defaults) && !isCritical
++        }
++        return applies(to: type, isCritical: isCritical, defaults: defaults)
++    }
++
++    /// The same for a glucose alarm. Snooze All silences even those that override
++    /// silence, except Urgent Low.
++    static func applies(to type: GlucoseAlertType, isCritical: Bool, defaults: UserDefaults = .standard) -> Bool {
++        isOn(defaults: defaults) && !(type == .urgentLow && isCritical)
++    }
++
++    /// Snooze All snoozes each glucose alarm until its own end. While vibrating, that must
++    /// not stop the alarm from being checked. A snooze from dismissing the alarm ends at
++    /// another time, and still counts.
++    static func overrules(snoozedUntil: Date, at date: Date, defaults: UserDefaults = .standard) -> Bool {
++        guard isOn(defaults: defaults), isSnoozed(at: date, defaults: defaults),
++              let until = defaults.object(forKey: snoozeUntilKey) as? Date
++        else { return false }
++        return abs(until.timeIntervalSince(snoozedUntil)) < 1
++    }
++
++    /// The same alert, vibrating. One set to no sound stays without.
++    static func vibrating(_ alert: Alert) -> Alert {
++        Alert(
++            identifier: alert.identifier,
++            foregroundContent: alert.foregroundContent,
++            backgroundContent: alert.backgroundContent,
++            trigger: alert.trigger,
++            interruptionLevel: alert.interruptionLevel,
++            // No metadata: it can hold the tone for a car (vibration_alarms.patch), and a
++            // snoozed alarm stays quiet there too.
++            sound: alert.sound == nil ? nil : .vibrate
++        )
++    }
++}
+diff --git a/Trio/Sources/Services/Alerts/TrioAlertManager.swift b/Trio/Sources/Services/Alerts/TrioAlertManager.swift
+index 79039d34a..164187769 100644
+--- a/Trio/Sources/Services/Alerts/TrioAlertManager.swift
++++ b/Trio/Sources/Services/Alerts/TrioAlertManager.swift
+@@ -271,2 +271,7 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+         let piercesSnooze = effective.piercesSnooze
++        if SnoozeVibration.applies(to: effective, isSnoozed: muter.shouldMute(at: fireDate)) {
++            info(.alerts, "Alert \(effective.identifier.value) only vibrates, snooze window active")
++            deliver(SnoozeVibration.vibrating(effective), piercesSnooze: true, fireDate: fireDate, now: now)
++            return
++        }
+         if !piercesSnooze, muter.shouldMute(at: fireDate) {
+@@ -275,2 +280,6 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+         }
++        deliver(effective, piercesSnooze: piercesSnooze, fireDate: fireDate, now: now)
++    }
++
++    private func deliver(_ effective: Alert, piercesSnooze: Bool, fireDate: Date, now: Date) {
+         guard throttler.shouldDeliver(effective) else {
+diff --git a/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift b/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
+index eb45c4894..dc1fe4fe9 100644
+--- a/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
++++ b/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
+@@ -141,3 +141,4 @@ final class TrioModalAlertScheduler: ObservableObject {
+                 // Honor active global snooze, except for alerts that pierce it.
+-                let isSnoozeActive = self.responder?.isSnoozeActive(at: Date()) == true
++                // One that vibrates during the snooze still shows.
++                let isSnoozeActive = self.responder?.isSnoozeActive(at: Date()) == true && !SnoozeVibration.isOn()
+                 switch Self.shouldInsertOnFire(
+diff --git a/Trio/Sources/Views/SnoozeAlertsSheetView.swift b/Trio/Sources/Views/SnoozeAlertsSheetView.swift
+index 6cf315875..08ce34f19 100644
+--- a/Trio/Sources/Views/SnoozeAlertsSheetView.swift
++++ b/Trio/Sources/Views/SnoozeAlertsSheetView.swift
+@@ -11,2 +11,3 @@ struct SnoozeAlertsSheetView: View {
+     @State private var snoozeUntilDate: Date = .distantPast
++    @AppStorage(SnoozeVibration.key) private var vibratesWhileSnoozed = false
+ 
+@@ -39,2 +40,8 @@ struct SnoozeAlertsSheetView: View {
+                 }
++                Section(footer: Text(
++                    "Alarms still show and vibrate during the snooze, without a sound. Dismissing one quiets it for a while, as usual. If it still applies when the snooze ends, a glucose alarm sounds again.\n\nWith CarPlay connected, you won't feel or hear them."
++                )) {
++                    Toggle("Vibrate While Snoozed", isOn: $vibratesWhileSnoozed)
++                        .onChange(of: vibratesWhileSnoozed) { restartSnooze() }
++                }.listRowBackground(Color.chart)
+                 Section(footer: Text(
+@@ -91,2 +98,12 @@ struct SnoozeAlertsSheetView: View {
+ 
++    /// Applies a change of the switch to a snooze that is already running, until the same time.
++    private func restartSnooze() {
++        let remaining = snoozeUntilDate.timeIntervalSinceNow
++        guard remaining > 0 else { return }
++        let trioAlertManager = resolver.resolve(TrioAlertManager.self)
++        Task { @MainActor in
++            await trioAlertManager?.applySnooze(for: remaining)
++        }
++    }
++
+     private func endSnooze() {
+diff --git a/TrioTests/SnoozeVibrationTests.swift b/TrioTests/SnoozeVibrationTests.swift
+new file mode 100644
+index 000000000..94f1ba6bd
+--- /dev/null
++++ b/TrioTests/SnoozeVibrationTests.swift
+@@ -0,0 +1,67 @@
++import Foundation
++import LoopKit
++import Testing
++@testable import Trio
++
++@Suite("Trio Alerts: SnoozeVibration") struct SnoozeVibrationTests {
++    private let defaults: UserDefaults
++    private let now = Date(timeIntervalSince1970: 1_000_000)
++
++    init() {
++        let name = "SnoozeVibrationTests.\(UUID().uuidString)"
++        defaults = UserDefaults(suiteName: name)!
++        defaults.removePersistentDomain(forName: name)
++    }
++
++    private func alert(
++        _ id: String,
++        level: Alert.InterruptionLevel = .timeSensitive,
++        sound: Alert.Sound? = .sound(name: "a.caf")
++    ) -> Alert {
++        let content = Alert.Content(title: "Title", body: "Body", acknowledgeActionButtonLabel: "OK")
++        return Alert(
++            identifier: Alert.Identifier(managerIdentifier: "Trio", alertIdentifier: id),
++            foregroundContent: content,
++            backgroundContent: content,
++            trigger: .immediate,
++            interruptionLevel: level,
++            sound: sound
++        )
++    }
++
++    private func applies(_ alert: Alert, isSnoozed: Bool = true) -> Bool {
++        SnoozeVibration.applies(to: alert, isSnoozed: isSnoozed, defaults: defaults)
++    }
++
++    @Test("Off by default, and only during a snooze") func offByDefault() {
++        #expect(!applies(alert("glucose.high.1")))
++        defaults.set(true, forKey: SnoozeVibration.key)
++        #expect(applies(alert("glucose.high.1")))
++        #expect(!applies(alert("glucose.high.1"), isSnoozed: false))
++    }
++
++    @Test("Alarms that sound through the snooze keep their sound") func piercing() {
++        defaults.set(true, forKey: SnoozeVibration.key)
++        #expect(!applies(alert("glucose.urgentLow.1", level: .critical)))
++        #expect(!applies(alert("occlusion", level: .critical)))
++        // Snoozed by Snooze All even though it overrides silence.
++        #expect(applies(alert("glucose.high.1", level: .critical)))
++        // Doesn't sound through the snooze, so it vibrates.
++        #expect(applies(alert("glucose.urgentLow.1")))
++    }
++
++    @Test("Overrules only the snooze that Snooze All set") func overrules() {
++        let until = now.addingTimeInterval(3600)
++        defaults.set(until, forKey: "UserNotificationsManager.snoozeUntilDate")
++        #expect(!SnoozeVibration.overrules(snoozedUntil: until, at: now, defaults: defaults))
++        defaults.set(true, forKey: SnoozeVibration.key)
++        #expect(SnoozeVibration.overrules(snoozedUntil: until, at: now, defaults: defaults))
++        #expect(!SnoozeVibration.overrules(snoozedUntil: now.addingTimeInterval(900), at: now, defaults: defaults))
++        #expect(!SnoozeVibration.overrules(snoozedUntil: until, at: until, defaults: defaults))
++    }
++
++    @Test("Vibrates instead of sounding; no sound stays without") func sound() {
++        #expect(SnoozeVibration.vibrating(alert("glucose.high.1")).sound == .vibrate)
++        #expect(SnoozeVibration.vibrating(alert("glucose.high.1", sound: nil)).sound == nil)
++    }
++}

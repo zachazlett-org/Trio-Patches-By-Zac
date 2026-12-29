@@ -19,8 +19,8 @@ Trio delivers insulin, and most of these patches change how its alarms behave. A
 
 | Trio version | Status |
 |---|---|
-| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All seven patches apply and build together. |
-| **1.1.0.21** (`dev`, commit `fec2b96`) | All seven patches apply together. Not built or tested. |
+| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All eight patches apply together. `snooze_vibration.patch` has not been built yet; the other seven build together. |
+| **1.1.0.21** (`dev`, commit `fec2b96`) | All eight patches apply together. Not built or tested. |
 | Any other version | Not checked. A patch may fail to apply, or apply and behave differently. |
 
 Checked on December 29, 2026. Trio 1.1.0 needs iOS 17.6 or later.
@@ -39,9 +39,10 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Vibrating alarms in the Live Activity on the Lock Screen | Tested |
 | Vibrate Only alarms with CarPlay connected: the alarm shows on the car's screen and plays its sound | Tested with CarPlay |
 | Silence Everything, including the Urgent Low vibration and Sleep Focus | **Not tested.** |
+| Vibrate While Snoozed | **Not tested.** Not built yet either. |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
-The automated tests included in six of the patches have not been run.
+The automated tests included in seven of the patches have not been run.
 
 ## The patches
 
@@ -53,6 +54,7 @@ The automated tests included in six of the patches have not been run.
 | [`carplay_alarms.patch`](#carplay-alarms) | Plays alarms through the car when CarPlay is connected |
 | [`vibration_alarms.patch`](#vibration-alarms) | Adds a Vibrate Only option to alarms |
 | [`silence_duration.patch`](#silence-duration) | Lets you choose how long a dismissed alarm stays silent |
+| [`snooze_vibration.patch`](#snooze-vibration) | Lets alarms vibrate during Snooze All Alarms |
 | [`silence_everything.patch`](#silence-everything) | Silences every alarm for a set time, behind Face ID |
 
 There is also an optional build file, [`build_trio.yml`](#restart-the-build-when-github-has-no-mac), which restarts the build by itself when GitHub has no Mac free. It isn't a patch and is installed differently.
@@ -186,6 +188,31 @@ There is also an optional build file, [`build_trio.yml`](#restart-the-build-when
 
 ---
 
+### Snooze vibration
+
+`snooze_vibration.patch`
+
+**Function**
+- Adds a **Vibrate While Snoozed** switch to the Snooze Alerts page.
+- With it on, alarms that Snooze All Alarms would have silenced still show and vibrate, without a sound.
+- You can change the switch during a snooze. The snooze still ends at the same time.
+
+**Purpose:** To quiet Trio in a meeting or a theater without missing an alarm completely.
+
+**Design theory**
+- It is off by default, and Snooze All Alarms then works as it does in the original app.
+- Alarms that sound through the snooze still sound, such as critical pump alarms and Urgent Low with Override Silence & Focus on.
+- Dismissing a vibrating alarm quiets it for the usual time. After that it vibrates again if it still applies.
+- A glucose alarm that only vibrated sounds at the next reading after the snooze ends, if it still applies.
+
+**Know before you use it**
+- **It needs `vibration_alarms.patch`.** Without it, alarms show but don't vibrate.
+- **With CarPlay connected, you won't feel or hear these alarms.** iOS blocks vibration there.
+- An alarm with its sound turned off shows but doesn't vibrate.
+- A pump or sensor alarm that only vibrated may not sound afterward, because that depends on the device sending it again.
+
+---
+
 ### Silence Everything
 
 `silence_everything.patch`
@@ -310,6 +337,17 @@ Trio can't tell if you remove the filter later, so keep it there.
 - `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift`
 - `TrioTests/AlarmSilenceTests.swift` (**New**)
 
+### `snooze_vibration.patch`
+
+6 files, 2 new
+
+- `Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift`
+- `Trio/Sources/Services/Alerts/SnoozeVibration.swift` (**New**)
+- `Trio/Sources/Services/Alerts/TrioAlertManager.swift`
+- `Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift`
+- `Trio/Sources/Views/SnoozeAlertsSheetView.swift`
+- `TrioTests/SnoozeVibrationTests.swift` (**New**)
+
 ### `silence_everything.patch`
 
 10 files, 5 new
@@ -334,9 +372,9 @@ Check these first if a Trio update causes a conflict.
 | `Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift` | `alarm_test_buttons`, `vibration_alarms` |
 | `Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift` | `silence_duration`, `silence_everything` |
 | `Trio/Sources/Services/Alerts/AlertColdStartReplay.swift` | `alarm_test_buttons`, `silence_duration` |
-| `Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift` | `alarm_test_buttons`, `vibration_alarms`, `silence_duration` |
-| `Trio/Sources/Services/Alerts/TrioAlertManager.swift` | `carplay_alarms`, `vibration_alarms`, `silence_duration`, `silence_everything` |
-| `Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift` | `silence_duration`, `silence_everything` |
+| `Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift` | `alarm_test_buttons`, `vibration_alarms`, `silence_duration`, `snooze_vibration` |
+| `Trio/Sources/Services/Alerts/TrioAlertManager.swift` | `carplay_alarms`, `vibration_alarms`, `silence_duration`, `snooze_vibration`, `silence_everything` |
+| `Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift` | `silence_duration`, `snooze_vibration`, `silence_everything` |
 | `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift` | `vibration_alarms`, `silence_duration`, `silence_everything` |
 
 ## How to use the patches
@@ -347,7 +385,7 @@ Check these first if a Trio update causes a conflict.
 
 To remove a feature, delete its patch file and build again.
 
-The patches don't depend on each other to apply, so you can use any combination. The one feature that needs a second patch is Vibrate While Silenced.
+The patches don't depend on each other to apply, so you can use any combination. Vibrate While Silenced and Vibrate While Snoozed also need `vibration_alarms.patch`, or you won't feel them.
 
 If a patch doesn't fit your version of Trio, the build stops. In [zachazlett-org/Trio](https://github.com/zachazlett-org/Trio), the build log names the patch. Remove or update that patch. Don't force it to apply.
 
