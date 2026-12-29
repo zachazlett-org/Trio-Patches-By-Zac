@@ -1,26 +1,17 @@
 diff --git a/Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift b/Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift
-index d1544182d..37587a476 100644
+index d1544182d..fd266b64f 100644
 --- a/Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift
 +++ b/Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift
-@@ -143,4 +143,7 @@ extension Home.RootView {
-         // cf. https://github.com/nightscout/Trio/issues/1381
--        let isSnoozed = state.alarmsSnoozeUntil > state.timerDate
--        let remainingMinutes = max(Int(ceil(state.alarmsSnoozeUntil.timeIntervalSince(max(state.timerDate, Date())) / 60)), 0)
-+        // A total silence takes over the pill, in red, so it can't be forgotten.
-+        let silencedUntil = TotalSilence.activeUntil(at: max(state.timerDate, Date()))
-+        let snoozeUntil = silencedUntil ?? state.alarmsSnoozeUntil
-+        let isSnoozed = snoozeUntil > state.timerDate
-+        let remainingMinutes = max(Int(ceil(snoozeUntil.timeIntervalSince(max(state.timerDate, Date())) / 60)), 0)
-         let remaining = Duration.seconds(remainingMinutes * 60)
-@@ -160,6 +163,6 @@ extension Home.RootView {
-                     .padding(.horizontal, 10)
--                    .foregroundStyle(.secondary)
-+                    .foregroundStyle(silencedUntil == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.red))
-                     .overlay(
-                         Capsule()
--                            .stroke(Color.primary.opacity(0.4), lineWidth: 2)
-+                            .stroke(silencedUntil == nil ? Color.primary.opacity(0.4) : Color.red, lineWidth: 2)
-                     )
+@@ -133,3 +133,8 @@ extension Home.RootView {
+ 
+-                alarmsPill
++                // A total silence takes over the pill, in red, so it can't be forgotten.
++                if let silencedUntil = TotalSilence.activeUntil(at: max(state.timerDate, Date())) {
++                    TotalSilencePill(until: silencedUntil, resolver: resolver) { state.timerDate = Date() }
++                } else {
++                    alarmsPill
++                }
+             }
 diff --git a/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift b/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift
 index 5f94432f7..9c2f42944 100644
 --- a/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift
@@ -33,10 +24,11 @@ index 5f94432f7..9c2f42944 100644
                      }.padding(.vertical)
 diff --git a/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift b/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift
 new file mode 100644
-index 000000000..b33fee0a9
+index 000000000..2e4250f1a
 --- /dev/null
 +++ b/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,293 @@
++import Combine
 +import LocalAuthentication
 +import SwiftUI
 +import Swinject
@@ -72,8 +64,65 @@ index 000000000..b33fee0a9
 +    }
 +}
 +
++/// Takes the place of the Home Screen bell during a silence. Tapping it offers to turn
++/// alarms back on; it asks first, so a stray tap doesn't sound an alarm.
++struct TotalSilencePill: View {
++    let until: Date
++    let resolver: Resolver
++    /// Redraws the Home Screen, which doesn't notice the end of the silence by itself.
++    let onEnd: @MainActor () -> Void
++
++    @State private var isAsking = false
++
++    var body: some View {
++        // Rounded up, like the countdown of Snooze All Alarms.
++        let minutes = max(Int(ceil(until.timeIntervalSinceNow / 60)), 0)
++        let remaining = Duration.seconds(minutes * 60)
++
++        Button {
++            isAsking = true
++        } label: {
++            HStack(spacing: 5) {
++                Image(systemName: "bell.slash.fill")
++                    .font(.callout)
++                Text(remaining.formattedTimeSpan(.largestTwoUnits))
++                    .font(.callout).fontWeight(.bold).fontDesign(.rounded)
++            }
++            .padding(.vertical, 5)
++            .padding(.horizontal, 10)
++            .foregroundStyle(Color.red)
++            .overlay(Capsule().stroke(Color.red, lineWidth: 2))
++            .contentShape(Capsule())
++        }
++        .buttonStyle(.plain)
++        .accessibilityElement(children: .ignore)
++        .accessibilityLabel(Text("Alarms"))
++        .accessibilityValue(Text("All silenced, \(remaining.formattedSpokenTimeSpan(.largestTwoUnits)) remaining"))
++        .accessibilityHint(Text("Turns alarms back on"))
++        .accessibilityAddTraits(.isButton)
++        .alert("Turn Alarms Back On?", isPresented: $isAsking) {
++            Button("Turn Alarms Back On") { end() }
++                .keyboardShortcut(.defaultAction)
++            Button("Keep Silenced", role: .cancel) {}
++        } message: {
++            Text(
++                "Silence Everything is on until \(until.formatted(.timeOfDay)). If you turn alarms back on, any alarm that is still going on will sound right away."
++            )
++        }
++    }
++
++    private func end() {
++        guard let alertManager = resolver.resolve(TrioAlertManager.self) else { return }
++        Task { @MainActor in
++            await alertManager.endTotalSilence()
++            onEnd()
++        }
++    }
++}
++
 +/// Silences every Trio alarm for a set time. Hard to do by accident: it takes a
-+/// length, a choice about Urgent Low and Face ID. Turning alarms back on takes one tap.
++/// length, a choice about Urgent Low and Face ID, and Sleep Focus must have been set up
++/// to end it (`KeepAlarmsOnFocusFilter`). Turning alarms back on takes one tap.
 +struct TotalSilenceView: View {
 +    let resolver: Resolver
 +
@@ -106,12 +155,16 @@ index 000000000..b33fee0a9
 +                    Button("Close") { dismiss() }
 +                }
 +            }
-+            .task {
-+                if await KeepAlarmsOnFocusFilter.isOn(), let alertManager = resolver.resolve(TrioAlertManager.self) {
-+                    await alertManager.endTotalSilenceForFocus()
-+                }
-+                until = TotalSilence.activeUntil()
-+                hasSeenFocusFilter = TotalSilence.hasSeenFocusFilter()
++            .task { await checkFocus() }
++            // Back from iPhone Settings, where the filter is added.
++            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
++                Task { await checkFocus() }
++            }
++            // The focus filter ran while this screen is open.
++            .onReceive(
++                NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main)
++            ) { _ in
++                refresh()
 +            }
 +            .alert("Silence Urgent Low Too?", isPresented: $isConfirming) {
 +                Button("No, Let It Vibrate") { start(urgentLowVibrates: true) }
@@ -159,6 +212,9 @@ index 000000000..b33fee0a9
 +    }
 +
 +    @ViewBuilder private var setupSections: some View {
++        // First what has to be done first.
++        if !hasSeenFocusFilter { focusSection }
++
 +        Section(
 +            header: Text("Silence For"),
 +            footer: Text(
@@ -175,30 +231,49 @@ index 000000000..b33fee0a9
 +        }
 +        .listRowBackground(Color.chart)
 +
-+        Section(
-+            header: Text("Sleep Focus"),
-+            footer: Text(
-+                "Turning on Sleep ends the silence. For this to work, add Trio to Sleep once:\n\n1. Open iPhone Settings, then Focus, then Sleep.\n2. Tap Add Filter and choose Trio.\n3. Turn on Keep Alarms On, then tap Add.\n4. Turn Sleep on once with Trio open, then come back here to check."
-+            )
-+        ) {
-+            if hasSeenFocusFilter {
-+                Label("Set up", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-+            } else {
-+                Label("Not set up: Sleep won't end the silence", systemImage: "exclamationmark.triangle.fill")
-+                    .foregroundStyle(.orange)
-+            }
-+        }
-+        .listRowBackground(Color.chart)
++        if hasSeenFocusFilter { focusSection }
 +
-+        Section {
++        Section(
++            footer: hasSeenFocusFilter ? Text(verbatim: "") : Text("Set up Sleep Focus first.")
++        ) {
 +            Button(role: .destructive) {
 +                isConfirming = true
 +            } label: {
 +                Label("Silence Everything", systemImage: "faceid").bold().frame(maxWidth: .infinity)
 +            }
-+            .disabled(isWorking)
++            .disabled(isWorking || !hasSeenFocusFilter)
 +        }
 +        .listRowBackground(Color.chart)
++    }
++
++    private var focusSection: some View {
++        Section(
++            header: Text("Sleep Focus"),
++            footer: Text(
++                "Turning on Sleep ends the silence. You have to add Trio to Sleep once before you can silence everything:\n\n1. Open iPhone Settings, then Focus, then Sleep.\n2. Tap Add Filter and choose Trio.\n3. Turn on Keep Alarms On, then tap Add.\n4. Turn Sleep on with this page open. When it says Set up, turn Sleep off again.\n\nTrio can't tell if you remove the filter later, so keep it there."
++            )
++        ) {
++            if hasSeenFocusFilter {
++                Label("Set up", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
++            } else {
++                Label("Not set up yet", systemImage: "exclamationmark.triangle.fill")
++                    .foregroundStyle(.orange)
++            }
++        }
++        .listRowBackground(Color.chart)
++    }
++
++    private func refresh() {
++        until = TotalSilence.activeUntil()
++        hasSeenFocusFilter = TotalSilence.hasSeenFocusFilter()
++    }
++
++    /// In case iOS skipped the focus filter.
++    @MainActor private func checkFocus() async {
++        if await KeepAlarmsOnFocusFilter.isOn() {
++            await resolver.resolve(TrioAlertManager.self)?.endTotalSilenceForFocus()
++        }
++        refresh()
 +    }
 +
 +    private func lengthText(_ minutes: Int) -> String {
@@ -214,6 +289,10 @@ index 000000000..b33fee0a9
 +            // Its alarm is set with iOS and would sound anyway; not eating after a bolus is dangerous.
 +            if resolver.resolve(MealTimeReminderService.self)?.pendingReminder != nil {
 +                errorMessage = String(localized: "You have a meal reminder set. Cancel it or wait for it first.")
++                return
++            }
++            guard TotalSilence.hasSeenFocusFilter() else {
++                errorMessage = String(localized: "Set up Sleep Focus first.")
 +                return
 +            }
 +            if await KeepAlarmsOnFocusFilter.isOn() {
@@ -657,7 +736,7 @@ index a2352f0ba..8e1b000e3 100644
      }
 diff --git a/Trio/Sources/Services/Alerts/UrgentLowVibration.swift b/Trio/Sources/Services/Alerts/UrgentLowVibration.swift
 new file mode 100644
-index 000000000..8fdb5e8bb
+index 000000000..a2bea384b
 --- /dev/null
 +++ b/Trio/Sources/Services/Alerts/UrgentLowVibration.swift
 @@ -0,0 +1,192 @@

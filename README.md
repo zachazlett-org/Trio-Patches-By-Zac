@@ -19,7 +19,7 @@ Trio delivers insulin, and most of these patches change how its alarms behave. A
 
 | Trio version | Status |
 |---|---|
-| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All seven patches apply together. `silence_everything.patch` has not been built yet; the other six have. |
+| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All seven patches apply and build together, except that the latest change to `silence_everything.patch` (December 29, 2026) has not been built yet. |
 | **1.1.0.21** (`dev`, commit `fec2b96`) | All seven patches apply together. Not built or tested. |
 | Any other version | Not checked. A patch may fail to apply, or apply and behave differently. |
 
@@ -38,7 +38,7 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Silence After Dismissing (adjustable time) and Vibrate While Silenced | Tested |
 | Vibrating alarms in the Live Activity on the Lock Screen | Tested |
 | Vibrate Only alarms playing their sound with CarPlay connected | Not confirmed yet |
-| Silence Everything, including the Urgent Low vibration and Sleep Focus | **Not tested.** Not built yet either. |
+| Silence Everything, including the Urgent Low vibration and Sleep Focus | **Not tested.** |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
 The automated tests included in six of the patches have not been run.
@@ -195,14 +195,14 @@ The automated tests included in six of the patches have not been run.
 - Silences every Trio alarm for 15 minutes, 30 minutes, 1 hour, 2 hours or 3 hours. That includes the ones Snooze All Alarms lets through.
 - Each time, it asks **"Silence Urgent Low Too?"** By default Urgent Low vibrates instead. It vibrates again every 15 minutes while the low lasts.
 - Needs Face ID or Touch ID. The passcode isn't accepted.
-- The bell on the Home Screen turns red and counts down.
-- **Turn Alarms Back On** ends it early, without Face ID.
-- Turning on Sleep Focus ends it, once you have set that up (see below).
+- The bell on the Home Screen turns red and counts down. Tap it to turn alarms back on early, without Face ID. The Silence Everything page has the same button.
+- Turning on Sleep Focus ends it. You can't use Silence Everything until you have set that up (see below).
 
 **Purpose:** For the rare time when no alarm may sound at all, such as a funeral, an exam or a performance.
 
 **Design theory**
-- It is hard to turn on by accident and easy to turn off.
+- It is hard to turn on by accident and easy to turn off. The red bell asks before it turns alarms back on, so a stray tap doesn't sound an alarm.
+- Sleep Focus has to be set up first, so a silence you forgot about doesn't last into the night.
 - Alarms are held back, not thrown away. One that is still going on when the silence ends sounds then, even if iOS has suspended Trio.
 - Silencing Urgent Low is chosen each time and never remembered.
 - With CarPlay connected, Urgent Low plays its sound instead of vibrating, because iOS blocks vibration there. If you silenced it too, it stays silent in the car.
@@ -216,7 +216,9 @@ iOS doesn't tell apps which Focus is on, so you have to connect them:
 1. Open iPhone Settings, then Focus, then Sleep.
 2. Tap Add Filter and choose Trio.
 3. Turn on Keep Alarms On, then tap Add.
-4. Turn Sleep on once with Trio open. The Silence Everything page then shows "Set up".
+4. Turn Sleep on with the Silence Everything page open. When it says "Set up", turn Sleep off again.
+
+Trio can't tell if you remove the filter later, so keep it there.
 
 **Know before you use it**
 - **Don't rely on Sleep Focus to end the silence until you have tested it.** iOS can skip Focus filters while an app is closed. Trio checks again whenever it holds an alarm back, but check the bell before you go to sleep.
