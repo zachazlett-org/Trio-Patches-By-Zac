@@ -38,7 +38,8 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Silence After Dismissing (adjustable time) and Vibrate While Silenced | Tested |
 | Vibrating alarms in the Live Activity on the Lock Screen | Tested |
 | Vibrate Only alarms with CarPlay connected: the alarm shows on the car's screen and plays its sound | Tested with CarPlay |
-| Silence Everything, including the Urgent Low vibration and Sleep Focus | **Not tested.** |
+| Silence Everything: required Sleep Focus setup, turning alarms back on from the red bell, and Sleep Focus ending it | Tested |
+| Silence Everything: Urgent Low vibrating, and alarms sounding again when it ends | **Not tested.** Don't rely on it until you have tested it. |
 | Vibrate While Snoozed | Tested |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
