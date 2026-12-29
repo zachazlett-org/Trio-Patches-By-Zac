@@ -19,8 +19,8 @@ Trio delivers insulin, and most of these patches change how its alarms behave. A
 
 | Trio version | Status |
 |---|---|
-| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All six patches apply and build together. |
-| **1.1.0.21** (`dev`, commit `fec2b96`) | All six patches apply together. Not built or tested. |
+| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All seven patches apply together. `silence_everything.patch` has not been built yet; the other six have. |
+| **1.1.0.21** (`dev`, commit `fec2b96`) | All seven patches apply together. Not built or tested. |
 | Any other version | Not checked. A patch may fail to apply, or apply and behave differently. |
 
 Checked on December 28, 2026. Trio 1.1.0 needs iOS 17.6 or later.
@@ -38,9 +38,10 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Silence After Dismissing (adjustable time) and Vibrate While Silenced | Tested |
 | Vibrating alarms in the Live Activity on the Lock Screen | Tested |
 | Vibrate Only alarms playing their sound with CarPlay connected | Not confirmed yet |
+| Silence Everything, including the Urgent Low vibration and Sleep Focus | **Not tested.** Not built yet either. |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
-The automated tests included in five of the patches have not been run.
+The automated tests included in six of the patches have not been run.
 
 ## The patches
 
@@ -52,6 +53,7 @@ The automated tests included in five of the patches have not been run.
 | [`carplay_alarms.patch`](#carplay-alarms) | Plays alarms through the car when CarPlay is connected |
 | [`vibration_alarms.patch`](#vibration-alarms) | Adds a Vibrate Only option to alarms |
 | [`silence_duration.patch`](#silence-duration) | Lets you choose how long a dismissed alarm stays silent |
+| [`silence_everything.patch`](#silence-everything) | Silences every alarm for a set time, behind Face ID |
 
 ---
 
@@ -180,6 +182,48 @@ The automated tests included in five of the patches have not been run.
 - **The 15-minute limit covers dismissing an Urgent Low, not every snooze.** The 1, 3 and 6 hour buttons on a notification are part of the original app and can still snooze it for longer.
 - A pump or sensor alarm that only vibrated during the silence may not sound afterward, because that depends on the device sending it again.
 
+---
+
+### Silence Everything
+
+`silence_everything.patch`
+
+> ⚠️ **This is the most dangerous patch here.** While it is on, Trio won't sound any alarm, including a blocked or empty pump. If you silence Urgent Low too, nothing in Trio warns you of a severe low. Use it only while you check your glucose another way.
+
+**Function**
+- Adds a red **Silence Everything** button under Notifications, below Snooze All Alarms.
+- Silences every Trio alarm for 15 minutes, 30 minutes, 1 hour, 2 hours or 3 hours. That includes the ones Snooze All Alarms lets through.
+- Each time, it asks **"Silence Urgent Low Too?"** By default Urgent Low vibrates instead. It vibrates again every 15 minutes while the low lasts.
+- Needs Face ID or Touch ID. The passcode isn't accepted.
+- The bell on the Home Screen turns red and counts down.
+- **Turn Alarms Back On** ends it early, without Face ID.
+- Turning on Sleep Focus ends it, once you have set that up (see below).
+
+**Purpose:** For the rare time when no alarm may sound at all, such as a funeral, an exam or a performance.
+
+**Design theory**
+- It is hard to turn on by accident and easy to turn off.
+- Alarms are held back, not thrown away. One that is still going on when the silence ends sounds then, even if iOS has suspended Trio.
+- Silencing Urgent Low is chosen each time and never remembered.
+- With CarPlay connected, Urgent Low plays its sound instead of vibrating, because iOS blocks vibration there. If you silenced it too, it stays silent in the car.
+- It can't start while a meal reminder is set, because not eating after a bolus is dangerous.
+- Snooze All Alarms is separate and unchanged.
+
+**Set up Sleep Focus once**
+
+iOS doesn't tell apps which Focus is on, so you have to connect them:
+
+1. Open iPhone Settings, then Focus, then Sleep.
+2. Tap Add Filter and choose Trio.
+3. Turn on Keep Alarms On, then tap Add.
+4. Turn Sleep on once with Trio open. The Silence Everything page then shows "Set up".
+
+**Know before you use it**
+- **Don't rely on Sleep Focus to end the silence until you have tested it.** iOS can skip Focus filters while an app is closed. Trio checks again whenever it holds an alarm back, but check the bell before you go to sleep.
+- A vibration is easy to miss, especially if the phone isn't on you.
+- It can't silence your sensor maker's app, a pump or pod that beeps, or alarms the Trio watch app raises itself.
+- The alarm test buttons don't work during the silence.
+
 ## Files changed by each patch
 
 **New** means the patch adds the file. All other files are part of Trio, and the patch edits them. Several patches edit the same file, but in different places, so they still work in any combination.
@@ -262,6 +306,21 @@ The automated tests included in five of the patches have not been run.
 - `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift`
 - `TrioTests/AlarmSilenceTests.swift` (**New**)
 
+### `silence_everything.patch`
+
+10 files, 5 new
+
+- `Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift`
+- `Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift`
+- `Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift` (**New**)
+- `Trio/Sources/Services/Alerts/KeepAlarmsOnFocusFilter.swift` (**New**)
+- `Trio/Sources/Services/Alerts/TotalSilence.swift` (**New**)
+- `Trio/Sources/Services/Alerts/TrioAlertManager.swift`
+- `Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift`
+- `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift`
+- `Trio/Sources/Services/Alerts/UrgentLowVibration.swift` (**New**)
+- `TrioTests/TotalSilenceTests.swift` (**New**)
+
 ### Files edited by more than one patch
 
 Check these first if a Trio update causes a conflict.
@@ -269,10 +328,12 @@ Check these first if a Trio update causes a conflict.
 | File | Patches |
 |---|---|
 | `Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift` | `alarm_test_buttons`, `vibration_alarms` |
+| `Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift` | `silence_duration`, `silence_everything` |
 | `Trio/Sources/Services/Alerts/AlertColdStartReplay.swift` | `alarm_test_buttons`, `silence_duration` |
 | `Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift` | `alarm_test_buttons`, `vibration_alarms`, `silence_duration` |
-| `Trio/Sources/Services/Alerts/TrioAlertManager.swift` | `carplay_alarms`, `vibration_alarms`, `silence_duration` |
-| `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift` | `vibration_alarms`, `silence_duration` |
+| `Trio/Sources/Services/Alerts/TrioAlertManager.swift` | `carplay_alarms`, `vibration_alarms`, `silence_duration`, `silence_everything` |
+| `Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift` | `silence_duration`, `silence_everything` |
+| `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift` | `vibration_alarms`, `silence_duration`, `silence_everything` |
 
 ## How to use the patches
 

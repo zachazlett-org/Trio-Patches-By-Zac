@@ -1,0 +1,975 @@
+diff --git a/Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift b/Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift
+index d1544182d..37587a476 100644
+--- a/Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift
++++ b/Trio/Sources/Modules/Home/View/HomeRootView+MealPanel.swift
+@@ -143,4 +143,7 @@ extension Home.RootView {
+         // cf. https://github.com/nightscout/Trio/issues/1381
+-        let isSnoozed = state.alarmsSnoozeUntil > state.timerDate
+-        let remainingMinutes = max(Int(ceil(state.alarmsSnoozeUntil.timeIntervalSince(max(state.timerDate, Date())) / 60)), 0)
++        // A total silence takes over the pill, in red, so it can't be forgotten.
++        let silencedUntil = TotalSilence.activeUntil(at: max(state.timerDate, Date()))
++        let snoozeUntil = silencedUntil ?? state.alarmsSnoozeUntil
++        let isSnoozed = snoozeUntil > state.timerDate
++        let remainingMinutes = max(Int(ceil(snoozeUntil.timeIntervalSince(max(state.timerDate, Date())) / 60)), 0)
+         let remaining = Duration.seconds(remainingMinutes * 60)
+@@ -160,6 +163,6 @@ extension Home.RootView {
+                     .padding(.horizontal, 10)
+-                    .foregroundStyle(.secondary)
++                    .foregroundStyle(silencedUntil == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.red))
+                     .overlay(
+                         Capsule()
+-                            .stroke(Color.primary.opacity(0.4), lineWidth: 2)
++                            .stroke(silencedUntil == nil ? Color.primary.opacity(0.4) : Color.red, lineWidth: 2)
+                     )
+diff --git a/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift b/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift
+index 5f94432f7..9c2f42944 100644
+--- a/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift
++++ b/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift
+@@ -50,2 +50,5 @@ struct NotificationsView: BaseView {
+                         .buttonStyle(.bordered)
++
++                        TotalSilenceButton(resolver: resolver)
++                            .padding(.top, 8)
+                     }.padding(.vertical)
+diff --git a/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift b/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift
+new file mode 100644
+index 000000000..b33fee0a9
+--- /dev/null
++++ b/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift
+@@ -0,0 +1,205 @@
++import LocalAuthentication
++import SwiftUI
++import Swinject
++
++/// Button for the Notifications screen that opens `TotalSilenceView`.
++struct TotalSilenceButton: View {
++    let resolver: Resolver
++    @State private var isPresented = false
++
++    var body: some View {
++        // Keeps the label right while the screen stays open.
++        TimelineView(.periodic(from: .now, by: 15)) { context in
++            Button {
++                isPresented = true
++            } label: {
++                HStack {
++                    Image(systemName: "bell.slash.fill")
++                    if let until = TotalSilence.activeUntil(at: context.date) {
++                        Text("Alarms Off Until \(until.formatted(.timeOfDay))").bold()
++                    } else {
++                        Text("Silence Everything").bold()
++                    }
++                }
++                .font(.title3)
++            }
++            .buttonStyle(.bordered)
++            .tint(.red)
++        }
++        .frame(maxWidth: .infinity, alignment: .center)
++        .sheet(isPresented: $isPresented) {
++            TotalSilenceView(resolver: resolver)
++        }
++    }
++}
++
++/// Silences every Trio alarm for a set time. Hard to do by accident: it takes a
++/// length, a choice about Urgent Low and Face ID. Turning alarms back on takes one tap.
++struct TotalSilenceView: View {
++    let resolver: Resolver
++
++    @State private var minutes = TotalSilence.options[0]
++    @State private var until: Date?
++    @State private var isConfirming = false
++    @State private var isWorking = false
++    @State private var errorMessage: String?
++    @State private var hasSeenFocusFilter = TotalSilence.hasSeenFocusFilter()
++
++    @Environment(\.dismiss) private var dismiss
++    @Environment(\.colorScheme) private var colorScheme
++    @Environment(AppState.self) private var appState
++
++    var body: some View {
++        NavigationStack {
++            List {
++                if let until {
++                    activeSection(until: until)
++                } else {
++                    setupSections
++                }
++            }
++            .scrollContentBackground(.hidden)
++            .background(appState.trioBackgroundColor(for: colorScheme))
++            .navigationTitle("Silence Everything")
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar {
++                ToolbarItem(placement: .topBarTrailing) {
++                    Button("Close") { dismiss() }
++                }
++            }
++            .task {
++                if await KeepAlarmsOnFocusFilter.isOn(), let alertManager = resolver.resolve(TrioAlertManager.self) {
++                    await alertManager.endTotalSilenceForFocus()
++                }
++                until = TotalSilence.activeUntil()
++                hasSeenFocusFilter = TotalSilence.hasSeenFocusFilter()
++            }
++            .alert("Silence Urgent Low Too?", isPresented: $isConfirming) {
++                Button("No, Let It Vibrate") { start(urgentLowVibrates: true) }
++                    .keyboardShortcut(.defaultAction)
++                Button("Yes, Silence Urgent Low", role: .destructive) { start(urgentLowVibrates: false) }
++                Button("Cancel", role: .cancel) {}
++            } message: {
++                Text(
++                    "Every other alarm will be silent for \(lengthText(minutes)), including a blocked or empty pump.\n\nIf you silence Urgent Low too, Trio will not warn you of a severe low at all. This could be life-threatening if you don't check your glucose another way."
++                )
++            }
++            .alert(
++                "Alarms Are Still On",
++                isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
++            ) {
++                Button("OK", role: .cancel) {}
++            } message: {
++                Text(errorMessage ?? "")
++            }
++        }
++    }
++
++    private func activeSection(until: Date) -> some View {
++        Section(
++            footer: Text("Alarms turn back on by themselves. Any alarm that is still going on will sound then.")
++        ) {
++            Label("Alarms are off until \(until.formatted(.timeOfDay))", systemImage: "bell.slash.fill")
++                .font(.headline)
++                .foregroundStyle(.red)
++
++            if TotalSilence.urgentLowVibrates() {
++                Label("Urgent Low vibrates", systemImage: "iphone.radiowaves.left.and.right")
++            } else {
++                Label("Urgent Low is silent too", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
++            }
++
++            Button {
++                stop()
++            } label: {
++                Text("Turn Alarms Back On").bold().frame(maxWidth: .infinity)
++            }
++            .disabled(isWorking)
++        }
++        .listRowBackground(Color.chart)
++    }
++
++    @ViewBuilder private var setupSections: some View {
++        Section(
++            header: Text("Silence For"),
++            footer: Text(
++                "This silences every Trio alarm, including occlusion and pod faults, which Snooze All Alarms lets through.\n\nUrgent Low vibrates instead, unless you choose to silence it too in the next step. It vibrates again every 15 minutes while the low lasts. With CarPlay connected it plays its sound, because iPhone doesn't vibrate then.\n\nAlarms turn back on by themselves. Any alarm that is still going on will sound then.\n\nIt can't silence your CGM's own app, a pod or pump that beeps, or alarms from the Trio watch app."
++            )
++        ) {
++            Picker("Silence For", selection: $minutes) {
++                ForEach(TotalSilence.options, id: \.self) { option in
++                    Text(lengthText(option)).tag(option)
++                }
++            }
++            .pickerStyle(.inline)
++            .labelsHidden()
++        }
++        .listRowBackground(Color.chart)
++
++        Section(
++            header: Text("Sleep Focus"),
++            footer: Text(
++                "Turning on Sleep ends the silence. For this to work, add Trio to Sleep once:\n\n1. Open iPhone Settings, then Focus, then Sleep.\n2. Tap Add Filter and choose Trio.\n3. Turn on Keep Alarms On, then tap Add.\n4. Turn Sleep on once with Trio open, then come back here to check."
++            )
++        ) {
++            if hasSeenFocusFilter {
++                Label("Set up", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
++            } else {
++                Label("Not set up: Sleep won't end the silence", systemImage: "exclamationmark.triangle.fill")
++                    .foregroundStyle(.orange)
++            }
++        }
++        .listRowBackground(Color.chart)
++
++        Section {
++            Button(role: .destructive) {
++                isConfirming = true
++            } label: {
++                Label("Silence Everything", systemImage: "faceid").bold().frame(maxWidth: .infinity)
++            }
++            .disabled(isWorking)
++        }
++        .listRowBackground(Color.chart)
++    }
++
++    private func lengthText(_ minutes: Int) -> String {
++        Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))
++    }
++
++    private func start(urgentLowVibrates: Bool) {
++        guard let alertManager = resolver.resolve(TrioAlertManager.self) else { return }
++        let duration = TimeInterval(minutes * 60)
++        isWorking = true
++        Task { @MainActor in
++            defer { isWorking = false }
++            // Its alarm is set with iOS and would sound anyway; not eating after a bolus is dangerous.
++            if resolver.resolve(MealTimeReminderService.self)?.pendingReminder != nil {
++                errorMessage = String(localized: "You have a meal reminder set. Cancel it or wait for it first.")
++                return
++            }
++            if await KeepAlarmsOnFocusFilter.isOn() {
++                errorMessage = String(localized: "Sleep Focus is on. Alarms can't be silenced while you sleep.")
++                return
++            }
++            do {
++                try await TotalSilence.unlock(urgentLowVibrates: urgentLowVibrates)
++                await alertManager.startTotalSilence(for: duration, urgentLowVibrates: urgentLowVibrates)
++                until = TotalSilence.activeUntil()
++            } catch let error as LAError where [.userCancel, .systemCancel, .appCancel].contains(error.code) {
++                // Cancelled on purpose: nothing to explain.
++            } catch {
++                errorMessage = error.localizedDescription
++            }
++        }
++    }
++
++    private func stop() {
++        guard let alertManager = resolver.resolve(TrioAlertManager.self) else { return }
++        isWorking = true
++        Task { @MainActor in
++            defer { isWorking = false }
++            await alertManager.endTotalSilence()
++            until = nil
++        }
++    }
++}
+diff --git a/Trio/Sources/Services/Alerts/KeepAlarmsOnFocusFilter.swift b/Trio/Sources/Services/Alerts/KeepAlarmsOnFocusFilter.swift
+new file mode 100644
+index 000000000..a8d2cecc2
+--- /dev/null
++++ b/Trio/Sources/Services/Alerts/KeepAlarmsOnFocusFilter.swift
+@@ -0,0 +1,48 @@
++import AppIntents
++import UserNotifications
++
++/// Focus filter that ends Silence Everything when a Focus turns on. Meant for Sleep.
++///
++/// iOS doesn't tell apps which Focus is on, so the user adds this filter to Sleep once,
++/// in iPhone Settings. iOS runs `perform` when that Focus turns on, and again with the
++/// default values when it turns off. `LiveActivityIntent` lets it run while Trio is in
++/// the background; a plain focus filter can be skipped then.
++struct KeepAlarmsOnFocusFilter: SetFocusFilterIntent, LiveActivityIntent {
++    static var title: LocalizedStringResource = "Keep Trio Alarms On"
++    static var description: IntentDescription? = IntentDescription(
++        "Ends Silence Everything in Trio when this Focus turns on, and prevents it from being started."
++    )
++
++    @Parameter(title: "Keep Alarms On", default: false) var keepsAlarmsOn: Bool
++
++    var displayRepresentation: DisplayRepresentation {
++        let state: LocalizedStringResource = keepsAlarmsOn ? "On" : "Off"
++        return DisplayRepresentation(title: "Keep Trio Alarms On", subtitle: state)
++    }
++
++    init() {}
++
++    init(keepsAlarmsOn: Bool) {
++        self.keepsAlarmsOn = keepsAlarmsOn
++    }
++
++    static func suggestedFocusFilters(for _: FocusFilterSuggestionContext) async -> [KeepAlarmsOnFocusFilter] {
++        [KeepAlarmsOnFocusFilter(keepsAlarmsOn: true)]
++    }
++
++    @MainActor func perform() async throws -> some IntentResult {
++        if keepsAlarmsOn {
++            info(.alerts, "Focus with Keep Trio Alarms On turned on")
++            TotalSilence.didSeeFocusFilter()
++            await TrioApp.resolver.resolve(TrioAlertManager.self)?.endTotalSilenceForFocus()
++        }
++        return .result()
++    }
++
++    /// Whether a Focus with this filter is on now. Throws nothing: iOS reports an error when there is none.
++    static func isOn() async -> Bool {
++        guard let filter = try? await current, filter.keepsAlarmsOn else { return false }
++        TotalSilence.didSeeFocusFilter()
++        return true
++    }
++}
+diff --git a/Trio/Sources/Services/Alerts/TotalSilence.swift b/Trio/Sources/Services/Alerts/TotalSilence.swift
+new file mode 100644
+index 000000000..c4af95452
+--- /dev/null
++++ b/Trio/Sources/Services/Alerts/TotalSilence.swift
+@@ -0,0 +1,167 @@
++import Foundation
++import LocalAuthentication
++import LoopKit
++import UserNotifications
++
++/// Silences every Trio alarm for a set time, including Urgent Low and critical pump
++/// alarms, which Snooze All Alarms lets through. Urgent Low still vibrates, unless the
++/// user silences it too (`UrgentLowVibration`).
++///
++/// An alarm that is due meanwhile is not dropped but moved to the end: it is scheduled
++/// with iOS for that moment, so it sounds then even if iOS has suspended Trio. If its
++/// cause goes away first, it is retracted like any other alarm.
++///
++/// It ends early, and can't start, while Sleep Focus is on (`KeepAlarmsOnFocusFilter`).
++///
++/// Not covered: other apps (such as the CGM's own), beeps from a pump or pod, and
++/// alarms the Trio watch app raises itself.
++enum TotalSilence {
++    /// Minutes offered. Short on purpose: nothing warns of a severe low meanwhile.
++    static let options = [15, 30, 60, 120, 180]
++
++    static let endNoticeIdentifier = "trio.totalSilence.ended"
++    private static let untilKey = "trio.totalSilence.until"
++    private static let dueKey = "trio.totalSilence.due"
++    private static let urgentLowSilencedKey = "trio.totalSilence.urgentLowSilenced"
++    private static let heldKey = "trio.totalSilence.held"
++    private static let focusFilterSeenKey = "trio.totalSilence.focusFilterSeen"
++
++    /// When the silence ends, or nil if there is none.
++    static func activeUntil(at date: Date = Date(), defaults: UserDefaults = .standard) -> Date? {
++        guard let until = defaults.object(forKey: untilKey) as? Date, until > date else { return nil }
++        // A clock that was set back must not stretch it.
++        guard let longest = options.max(), until.timeIntervalSince(date) <= TimeInterval(longest * 60) else { return nil }
++        return until
++    }
++
++    static func setUntil(_ until: Date?, defaults: UserDefaults = .standard) {
++        if let until {
++            defaults.set(until, forKey: untilKey)
++        } else {
++            defaults.removeObject(forKey: untilKey)
++        }
++    }
++
++    /// Chosen for each silence, never carried over. Vibrates unless it was silenced.
++    static func urgentLowVibrates(defaults: UserDefaults = .standard) -> Bool {
++        !defaults.bool(forKey: urgentLowSilencedKey)
++    }
++
++    static func setUrgentLowVibrates(_ vibrates: Bool, defaults: UserDefaults = .standard) {
++        defaults.set(!vibrates, forKey: urgentLowSilencedKey)
++    }
++
++    /// Alarms held back, by notification identifier, with when each was due. Kept on
++    /// disk so they can be brought back early even if iOS restarted Trio meanwhile.
++    static func heldAlarms(defaults: UserDefaults = .standard) -> [String: Date] {
++        (defaults.dictionary(forKey: heldKey) as? [String: Double] ?? [:]).mapValues(Date.init(timeIntervalSince1970:))
++    }
++
++    static func recordHeld(_ identifier: Alert.Identifier, due: Date, defaults: UserDefaults = .standard) {
++        var held = defaults.dictionary(forKey: heldKey) ?? [:]
++        held[identifier.value] = due.timeIntervalSince1970
++        defaults.set(held, forKey: heldKey)
++    }
++
++    static func forgetHeld(defaults: UserDefaults = .standard) {
++        defaults.removeObject(forKey: heldKey)
++    }
++
++    // MARK: - Sleep Focus
++
++    /// iOS doesn't say whether the filter was added, only when it runs.
++    static func didSeeFocusFilter(defaults: UserDefaults = .standard) {
++        defaults.set(true, forKey: focusFilterSeenKey)
++    }
++
++    static func hasSeenFocusFilter(defaults: UserDefaults = .standard) -> Bool {
++        defaults.bool(forKey: focusFilterSeenKey)
++    }
++
++    static func fireDate(of trigger: Alert.Trigger, from now: Date) -> Date {
++        switch trigger {
++        case .immediate: return now
++        case let .delayed(interval): return now.addingTimeInterval(interval)
++        case let .repeating(interval): return now.addingTimeInterval(interval)
++        }
++    }
++
++    /// The alert moved to just after the silence, or nil if it isn't due during one.
++    /// - Parameter due: when it would have sounded.
++    static func postponed(_ alert: Alert, due: Date, now: Date, defaults: UserDefaults = .standard) -> Alert? {
++        // Someone who sets a meal reminder during the silence wants it: insulin may be waiting for food.
++        guard alert.identifier != .mealTimeReminderEat,
++              let until = activeUntil(at: now, defaults: defaults), due < until
++        else { return nil }
++        var metadata = alert.metadata ?? [:]
++        metadata[dueKey] = Alert.MetadataValue(due.timeIntervalSince1970)
++        return copy(alert, trigger: .delayed(interval: until.timeIntervalSince(now) + 1), metadata: metadata)
++    }
++
++    /// A postponed alert as it was before, for a silence that is ended early. Nil if it wasn't postponed.
++    static func restored(_ alert: Alert, now: Date) -> Alert? {
++        guard var metadata = alert.metadata, let due = metadata[dueKey]?.wrapped as? Double else { return nil }
++        metadata[dueKey] = nil
++        let remaining = Date(timeIntervalSince1970: due).timeIntervalSince(now)
++        return copy(alert, trigger: remaining > 0 ? .delayed(interval: remaining) : .immediate, metadata: metadata)
++    }
++
++    private static func copy(_ alert: Alert, trigger: Alert.Trigger, metadata: Alert.Metadata) -> Alert {
++        Alert(
++            identifier: alert.identifier,
++            foregroundContent: alert.foregroundContent,
++            backgroundContent: alert.backgroundContent,
++            trigger: trigger,
++            interruptionLevel: alert.interruptionLevel,
++            sound: alert.sound,
++            metadata: metadata.isEmpty ? nil : metadata
++        )
++    }
++
++    static func endNotice(until: Date, now: Date) -> UNNotificationRequest {
++        let content = UNMutableNotificationContent()
++        content.title = String(localized: "Trio Alarms Are Back On")
++        content.body = String(localized: "The silence has ended. Check your glucose now.")
++        content.sound = .default
++        content.interruptionLevel = .timeSensitive
++        return UNNotificationRequest(
++            identifier: endNoticeIdentifier,
++            content: content,
++            trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(until.timeIntervalSince(now), 1), repeats: false)
++        )
++    }
++
++    /// Quiet: the user is going to sleep. Any alarm still going on sounds by itself.
++    static func focusNotice() -> UNNotificationRequest {
++        let content = UNMutableNotificationContent()
++        content.title = String(localized: "Trio Alarms Are Back On")
++        content.body = String(localized: "Silence Everything ended because Sleep Focus is on.")
++        content.interruptionLevel = .passive
++        return UNNotificationRequest(identifier: endNoticeIdentifier, content: content, trigger: nil)
++    }
++
++    // MARK: - Face ID
++
++    enum UnlockError: LocalizedError {
++        case unavailable
++
++        var errorDescription: String? {
++            String(localized: "Face ID isn't available for Trio right now, so your alarms can't be silenced.")
++        }
++    }
++
++    /// Face ID (or Touch ID) only. The passcode is not accepted, unlike for a bolus.
++    @MainActor static func unlock(urgentLowVibrates: Bool) async throws {
++        let context = LAContext()
++        context.localizedFallbackTitle = ""
++        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
++            throw UnlockError.unavailable
++        }
++        _ = try await context.evaluatePolicy(
++            .deviceOwnerAuthenticationWithBiometrics,
++            localizedReason: urgentLowVibrates
++                ? String(localized: "Silence Trio's alarms. Urgent Low will only vibrate.")
++                : String(localized: "Silence every Trio alarm, including Urgent Low.")
++        )
++    }
++}
+diff --git a/Trio/Sources/Services/Alerts/TrioAlertManager.swift b/Trio/Sources/Services/Alerts/TrioAlertManager.swift
+index 79039d34a..9bd30868f 100644
+--- a/Trio/Sources/Services/Alerts/TrioAlertManager.swift
++++ b/Trio/Sources/Services/Alerts/TrioAlertManager.swift
+@@ -39,2 +39,8 @@ protocol TrioAlertManager: AnyObject {
+     @MainActor func applySnooze(for duration: TimeInterval) async
++    /// Silences every alarm, critical ones included (`TotalSilence`).
++    /// - Parameter urgentLowVibrates: Urgent Low vibrates instead of being silent.
++    @MainActor func startTotalSilence(for duration: TimeInterval, urgentLowVibrates: Bool) async
++    @MainActor func endTotalSilence() async
++    /// Ends it because Sleep Focus is on.
++    @MainActor func endTotalSilenceForFocus() async
+     /// Removes pending + already-delivered non-critical user notifications
+@@ -279,2 +285,3 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+         }
++        if holdDuringTotalSilence(effective, due: fireDate) { return }
+         queue.async {
+@@ -674,2 +681,139 @@ enum AlertUserInfoKey: String {
+ 
++// MARK: - Total silence
++
++extension TrioAlertManager {
++    // Defaults for test doubles.
++    @MainActor func startTotalSilence(for _: TimeInterval, urgentLowVibrates _: Bool) async {}
++    @MainActor func endTotalSilence() async {}
++    @MainActor func endTotalSilenceForFocus() async {}
++}
++
++extension BaseTrioAlertManager {
++    /// Moves an alert that is due during a `TotalSilence` to its end. Returns false if there is nothing to hold back.
++    func holdDuringTotalSilence(_ alert: Alert, due: Date) -> Bool {
++        guard let held = TotalSilence.postponed(alert, due: due, now: Date()) else { return false }
++        // A test from the alarm editor is of no use later.
++        guard !alert.identifier.alertIdentifier.hasPrefix("alarmTest.") else { return true }
++        info(.alerts, "Alert \(alert.identifier.value) held back, all alarms are silenced")
++        TotalSilence.recordHeld(held.identifier, due: due)
++        queue.async { self.liveAlerts[held.identifier] = held }
++        recordIssued(held)
++        modalScheduler.schedule(held)
++        // With its sound even if AlarmKit will ring too: iOS may have suspended Trio by then.
++        userNotificationScheduler.schedule(held, muted: false, soundURL: soundLoader.url(for: held))
++        if UrgentLowVibration.applies(to: alert), TotalSilence.urgentLowVibrates() {
++            vibrateDuringTotalSilence(alert)
++        }
++        // In case iOS skipped the focus filter: an alarm must not stay silent during Sleep.
++        Task { @MainActor [weak self] in
++            if await KeepAlarmsOnFocusFilter.isOn() { await self?.endTotalSilenceForFocus() }
++        }
++        return true
++    }
++
++    /// Vibrates now and every 15 minutes until the silence ends, Urgent Low is over or it is dismissed.
++    private func vibrateDuringTotalSilence(_ alert: Alert) {
++        let now = Date()
++        guard let until = TotalSilence.activeUntil(at: now) else { return }
++        info(.alerts, "Alert \(alert.identifier.value) vibrating during the silence")
++        for request in UrgentLowVibration.requests(for: alert, until: until, now: now) {
++            UNUserNotificationCenter.current().add(request) { error in
++                if let error { warning(.alerts, "Scheduling Urgent Low vibration failed", error: error) }
++            }
++        }
++        Task { @MainActor in
++            UrgentLowVibrator.shared.start(for: alert.identifier) { [weak self] in
++                guard let self, alert.sound?.filename != nil else { return false }
++                info(.alerts, "Alert \(alert.identifier.value) plays its sound during the silence, CarPlay connected")
++                // Critical, because only those sound by themselves.
++                let sounding = Alert(
++                    identifier: alert.identifier,
++                    foregroundContent: alert.foregroundContent,
++                    backgroundContent: alert.backgroundContent,
++                    trigger: .immediate,
++                    interruptionLevel: .critical,
++                    sound: alert.sound,
++                    metadata: alert.metadata
++                )
++                if muter.shouldMute(at: Date()) {
++                    playCriticalAudioFallbackIfNeeded(sounding, muted: false)
++                } else {
++                    alertDidFire(sounding)
++                }
++                return true
++            }
++        }
++    }
++
++    @MainActor func startTotalSilence(for duration: TimeInterval, urgentLowVibrates: Bool) async {
++        let now = Date()
++        let until = now.addingTimeInterval(duration)
++        TotalSilence.forgetHeld()
++        TotalSilence.setUrgentLowVibrates(urgentLowVibrates)
++        TotalSilence.setUntil(until)
++        info(.alerts, "All alarms silenced until \(until), Urgent Low \(urgentLowVibrates ? "vibrates" : "silent")")
++
++        // Alarms going on now stop, and come back at the end unless their cause is gone.
++        for alert in modalScheduler.active {
++            retractAlert(identifier: alert.identifier)
++            _ = holdDuringTotalSilence(alert, due: now)
++        }
++
++        // Alarms already set with iOS for later, such as Trio Not Looping.
++        let issued = Dictionary(
++            AlertColdStartReplay.newestPerIdentifier(alertHistoryStorage.unacknowledgedAlertsWithinLast24Hours())
++                .map { ("\($0.managerIdentifier).\($0.alertIdentifier)", $0) },
++            uniquingKeysWith: { first, _ in first }
++        )
++        let center = UNUserNotificationCenter.current()
++        let live = queue.sync { liveAlerts }
++        for request in await center.pendingNotificationRequests() {
++            guard let alert = live.values.first(where: { $0.identifier.value == request.identifier }) else { continue }
++            // iOS doesn't report when an interval trigger is due, so work it out from when it was issued.
++            // Unknown counts as due: late is better than during the silence.
++            let entry = issued["\(alert.identifier.managerIdentifier).\(alert.identifier.alertIdentifier)"]
++            let due = entry.map { TotalSilence.fireDate(of: alert.trigger, from: $0.issuedDate) } ?? now
++            // Already held back just above.
++            guard TotalSilence.restored(alert, now: now) == nil else { continue }
++            _ = holdDuringTotalSilence(alert, due: due)
++        }
++
++        try? await center.add(TotalSilence.endNotice(until: until, now: Date()))
++    }
++
++    @MainActor func endTotalSilence() async {
++        TotalSilence.setUntil(nil)
++        info(.alerts, "All alarms back on")
++        let center = UNUserNotificationCenter.current()
++        center.removePendingNotificationRequests(withIdentifiers: [TotalSilence.endNoticeIdentifier])
++        let now = Date()
++
++        // Held back before iOS restarted Trio: only the notification is left, so move that.
++        let live = Set(queue.sync { liveAlerts }.values.filter { TotalSilence.restored($0, now: now) != nil }.map(\.identifier.value))
++        let held = TotalSilence.heldAlarms()
++        TotalSilence.forgetHeld()
++        for request in await center.pendingNotificationRequests() where !live.contains(request.identifier) {
++            guard let due = held[request.identifier] else { continue }
++            try? await center.add(UNNotificationRequest(
++                identifier: request.identifier,
++                content: request.content,
++                trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(due.timeIntervalSince(now), 1), repeats: false)
++            ))
++        }
++
++        for alert in queue.sync(execute: { liveAlerts }).values {
++            guard let restored = TotalSilence.restored(alert, now: now) else { continue }
++            retractAlert(identifier: alert.identifier)
++            issueAlert(restored)
++        }
++    }
++
++    @MainActor func endTotalSilenceForFocus() async {
++        guard TotalSilence.activeUntil() != nil else { return }
++        info(.alerts, "Silence ended by Sleep Focus")
++        await endTotalSilence()
++        try? await UNUserNotificationCenter.current().add(TotalSilence.focusNotice())
++    }
++}
++
+ // MARK: - Muter
+diff --git a/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift b/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
+index eb45c4894..ce67dd238 100644
+--- a/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
++++ b/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
+@@ -20,2 +20,4 @@ protocol TrioModalAlertResponder: AnyObject {
+     func alertDidFire(_ alert: LoopKit.Alert)
++    /// True if the alert was moved to the end of a `TotalSilence`, so it must not show or sound now.
++    func holdDuringTotalSilence(_ alert: LoopKit.Alert, due: Date) -> Bool
+     func isAlertActive(identifier: LoopKit.Alert.Identifier) -> Bool
+@@ -154,2 +156,6 @@ final class TrioModalAlertScheduler: ObservableObject {
+                 case .insert:
++                    if self.responder?.holdDuringTotalSilence(alert, due: Date()) == true {
++                        self.pending.removeValue(forKey: alert.identifier)?.invalidate()
++                        return
++                    }
+                     self.insert(alert)
+diff --git a/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift b/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
+index a2352f0ba..8e1b000e3 100644
+--- a/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
++++ b/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
+@@ -30,4 +30,6 @@ final class TrioUserNotificationAlertScheduler {
+     func unschedule(identifier: Alert.Identifier) {
+-        notificationCenter.removePendingNotificationRequests(withIdentifiers: [identifier.value])
+-        notificationCenter.removeDeliveredNotifications(withIdentifiers: [identifier.value])
++        let identifiers = [identifier.value] + UrgentLowVibration.identifiers(for: identifier)
++        notificationCenter.removePendingNotificationRequests(withIdentifiers: identifiers)
++        notificationCenter.removeDeliveredNotifications(withIdentifiers: identifiers)
++        Task { @MainActor in UrgentLowVibrator.shared.stop(for: identifier) }
+     }
+diff --git a/Trio/Sources/Services/Alerts/UrgentLowVibration.swift b/Trio/Sources/Services/Alerts/UrgentLowVibration.swift
+new file mode 100644
+index 000000000..8fdb5e8bb
+--- /dev/null
++++ b/Trio/Sources/Services/Alerts/UrgentLowVibration.swift
+@@ -0,0 +1,192 @@
++import AudioToolbox
++import AVFoundation
++import Foundation
++import LoopKit
++import UserNotifications
++
++/// How Urgent Low gets through a `TotalSilence` unless the user silenced it too: a
++/// pop-up that vibrates, repeated while the low lasts. The full alarm still comes at
++/// the end of the silence, so dismissing a pop-up doesn't dismiss the alarm.
++enum UrgentLowVibration {
++    /// As long as a dismissed Urgent Low stays quiet normally.
++    static let interval: TimeInterval = 15 * 60
++
++    static func applies(to alert: Alert) -> Bool {
++        GlucoseAlertType(slug: alert.identifier.alertIdentifier) == .urgentLow
++    }
++
++    /// Every identifier that `requests` can use for an alert.
++    static func identifiers(for identifier: Alert.Identifier) -> [String] {
++        let longest = TimeInterval((TotalSilence.options.max() ?? 0) * 60)
++        return (0 ..< Int(longest / interval)).map { "\(identifier.value).vibrate.\($0)" }
++    }
++
++    /// Handed to iOS all at once, so they come even if iOS suspends Trio. They are
++    /// removed with the alert (`TrioUserNotificationAlertScheduler.unschedule`).
++    static func requests(for alert: Alert, until: Date, now: Date) -> [UNNotificationRequest] {
++        identifiers(for: alert.identifier).enumerated().compactMap { index, identifier in
++            let delay = Double(index) * interval
++            guard now.addingTimeInterval(delay) < until else { return nil }
++            let content = UNMutableNotificationContent()
++            content.title = alert.backgroundContent.title
++            content.body = index == 0
++                ? alert.backgroundContent.body
++                : String(localized: "Trio hasn't seen your glucose recover. Check it now.")
++            content.sound = SilentTone.notificationSound()
++            content.interruptionLevel = .timeSensitive
++            return UNNotificationRequest(
++                identifier: identifier,
++                content: content,
++                trigger: index == 0 ? nil : UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
++            )
++        }
++    }
++}
++
++/// iOS only vibrates for a notification that has a sound, so this one is silent.
++private enum SilentTone {
++    static let fileName: String? = {
++        guard let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
++        else { return nil }
++        let folder = library.appendingPathComponent(BaseTrioAlertManager.soundsDirectoryName, isDirectory: true)
++        let name = "trio_urgent_low_vibration.wav"
++        do {
++            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++            try wav().write(to: folder.appendingPathComponent(name), options: .atomic)
++            return name
++        } catch {
++            warning(.alerts, "Could not write the silent sound for the Urgent Low vibration", error: error)
++            return nil
++        }
++    }()
++
++    /// Falls back to the default sound: too loud is safer than a low nobody notices.
++    static func notificationSound() -> UNNotificationSound {
++        guard let fileName else { return .default }
++        return UNNotificationSound(named: UNNotificationSoundName(rawValue: fileName))
++    }
++
++    /// One second of silence: 8 kHz, 16-bit, mono.
++    static func wav() -> Data {
++        let sampleRate: UInt32 = 8000
++        let byteCount = sampleRate * 2
++        var data = Data()
++        func append<T: FixedWidthInteger>(_ value: T) {
++            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
++        }
++        data.append(contentsOf: Array("RIFF".utf8))
++        append(36 + byteCount)
++        data.append(contentsOf: Array("WAVEfmt ".utf8))
++        append(UInt32(16)) // format chunk size
++        append(UInt16(1)) // PCM
++        append(UInt16(1)) // mono
++        append(sampleRate)
++        append(byteCount) // bytes per second
++        append(UInt16(2)) // bytes per sample
++        append(UInt16(16)) // bits per sample
++        data.append(contentsOf: Array("data".utf8))
++        append(byteCount)
++        data.append(Data(count: Int(byteCount)))
++        return data
++    }
++}
++
++/// Vibrates the phone itself as well, because a Focus can hold a notification back.
++/// Only works while Trio is running, which it is when an Urgent Low is found.
++@MainActor final class UrgentLowVibrator {
++    static let shared = UrgentLowVibrator()
++
++    /// One vibration a second.
++    private static let repeats = 10
++
++    private var owner: Alert.Identifier?
++    private var task: Task<Void, Never>?
++
++    private init() {}
++
++    /// - Parameter inCar: called instead of vibrating if CarPlay is connected, where iOS
++    ///   mutes vibration. Returns false if it couldn't alert the user either.
++    func start(for identifier: Alert.Identifier, inCar: @escaping @MainActor () -> Bool) {
++        task?.cancel()
++        owner = identifier
++        task = Task {
++            let taskName = "Urgent Low vibration"
++            var backgroundTask = startBackgroundTask(withName: taskName)
++            defer { endBackgroundTaskSafely(&backgroundTask, taskName: taskName) }
++
++            // iOS ignores vibration requests from a background app unless it is playing audio.
++            let silence = SilentPlayback()
++            silence.start()
++            defer { silence.stop() }
++
++            let isInCar = await silence.reachesCar()
++            if Task.isCancelled { return }
++            if isInCar, inCar() {
++                // Hold the background task while the sound starts.
++                try? await Task.sleep(for: .seconds(3))
++                return
++            }
++            for _ in 0 ..< Self.repeats {
++                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
++                try? await Task.sleep(for: .seconds(1))
++                if Task.isCancelled { return }
++            }
++        }
++    }
++
++    func stop(for identifier: Alert.Identifier) {
++        guard owner == identifier else { return }
++        owner = nil
++        task?.cancel()
++        task = nil
++    }
++}
++
++/// Plays silence in a mixing session, so music carries on. The session is not
++/// deactivated afterwards, because that could stop another alarm's sound.
++/// Audio calls can block, so they run on a serial queue; hence `@unchecked Sendable`.
++private final class SilentPlayback: @unchecked Sendable {
++    private let queue = DispatchQueue(label: "org.nightscout.Trio.UrgentLowVibration", qos: .userInteractive)
++    private var player: AVAudioPlayer?
++
++    func start() {
++        queue.async {
++            do {
++                let session = AVAudioSession.sharedInstance()
++                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
++                try session.setActive(true, options: [])
++                let player = try AVAudioPlayer(data: SilentTone.wav())
++                player.numberOfLoops = -1
++                player.volume = 0
++                player.play()
++                self.player = player
++            } catch {
++                warning(.alerts, "Silent audio for the Urgent Low vibration failed", error: error)
++            }
++        }
++    }
++
++    /// Whether audio goes to CarPlay. iOS often hides that from a background app until
++    /// its audio has been playing for a moment, so this looks for a second and a half.
++    func reachesCar() async -> Bool {
++        for _ in 0 ..< 8 {
++            try? await Task.sleep(for: .milliseconds(200))
++            if Task.isCancelled { return false }
++            let found = await withCheckedContinuation { continuation in
++                queue.async {
++                    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
++                    continuation.resume(returning: outputs.contains { $0.portType == .carAudio })
++                }
++            }
++            if found { return true }
++        }
++        return false
++    }
++
++    func stop() {
++        queue.async {
++            self.player?.stop()
++            self.player = nil
++        }
++    }
++}
+diff --git a/TrioTests/TotalSilenceTests.swift b/TrioTests/TotalSilenceTests.swift
+new file mode 100644
+index 000000000..a2a05b527
+--- /dev/null
++++ b/TrioTests/TotalSilenceTests.swift
+@@ -0,0 +1,114 @@
++import Foundation
++import LoopKit
++import Testing
++import UserNotifications
++
++@testable import Trio
++
++@Suite("Trio Alerts: silence everything") struct TotalSilenceTests {
++    private let defaults: UserDefaults
++    private let now = Date()
++
++    init() throws {
++        defaults = try #require(UserDefaults(suiteName: "TotalSilenceTests.\(UUID().uuidString)"))
++    }
++
++    private func alert(
++        _ trigger: Alert.Trigger = .immediate,
++        identifier: Alert.Identifier = .init(managerIdentifier: "Trio", alertIdentifier: "glucose.urgentLow.1")
++    ) -> Alert {
++        let content = Alert.Content(title: "Urgent Low", body: "50", acknowledgeActionButtonLabel: "OK")
++        return Alert(
++            identifier: identifier,
++            foregroundContent: content,
++            backgroundContent: content,
++            trigger: trigger,
++            interruptionLevel: .critical,
++            sound: .sound(name: "tone.caf")
++        )
++    }
++
++    @Test("Without a silence nothing is held back") func inactive() {
++        #expect(TotalSilence.activeUntil(at: now, defaults: defaults) == nil)
++        #expect(TotalSilence.postponed(alert(), due: now, now: now, defaults: defaults) == nil)
++    }
++
++    @Test("It ends by itself, and a clock change can't stretch it") func ends() {
++        let until = now.addingTimeInterval(900)
++        TotalSilence.setUntil(until, defaults: defaults)
++        #expect(TotalSilence.activeUntil(at: now, defaults: defaults) == until)
++        #expect(TotalSilence.activeUntil(at: until, defaults: defaults) == nil)
++        #expect(TotalSilence.activeUntil(at: now.addingTimeInterval(-86400), defaults: defaults) == nil)
++    }
++
++    @Test("A critical alarm moves to just after the end, sound and level unchanged") func postpones() throws {
++        TotalSilence.setUntil(now.addingTimeInterval(900), defaults: defaults)
++        let held = try #require(TotalSilence.postponed(alert(), due: now, now: now, defaults: defaults))
++        #expect(held.trigger == .delayed(interval: 901))
++        #expect(held.sound == .sound(name: "tone.caf"))
++        #expect(held.interruptionLevel == .critical)
++        #expect(held.identifier == alert().identifier)
++    }
++
++    @Test("An alarm due after the end is left alone") func later() {
++        TotalSilence.setUntil(now.addingTimeInterval(900), defaults: defaults)
++        let due = now.addingTimeInterval(1200)
++        #expect(TotalSilence.postponed(alert(.delayed(interval: 1200)), due: due, now: now, defaults: defaults) == nil)
++    }
++
++    @Test("A meal reminder set during the silence still comes") func mealReminder() {
++        TotalSilence.setUntil(now.addingTimeInterval(900), defaults: defaults)
++        #expect(TotalSilence.postponed(alert(identifier: .mealTimeReminderEat), due: now, now: now, defaults: defaults) == nil)
++    }
++
++    @Test("Ending early brings a held alarm back at once, or when it was due") func restores() throws {
++        TotalSilence.setUntil(now.addingTimeInterval(900), defaults: defaults)
++        let held = try #require(TotalSilence.postponed(alert(), due: now, now: now, defaults: defaults))
++        let restored = try #require(TotalSilence.restored(held, now: now.addingTimeInterval(60)))
++        #expect(restored.trigger == .immediate)
++        #expect(TotalSilence.restored(restored, now: now) == nil)
++
++        let due = now.addingTimeInterval(600)
++        let pending = try #require(TotalSilence.postponed(alert(), due: due, now: now, defaults: defaults))
++        guard case let .delayed(interval) = try #require(TotalSilence.restored(pending, now: now)).trigger else {
++            Issue.record("Expected a delayed alert")
++            return
++        }
++        #expect(abs(interval - 600) < 0.01)
++    }
++
++    @Test("Held alarms are remembered until the silence ends") func heldAlarms() {
++        let due = Date(timeIntervalSince1970: 1000)
++        TotalSilence.recordHeld(alert().identifier, due: due, defaults: defaults)
++        #expect(TotalSilence.heldAlarms(defaults: defaults) == [alert().identifier.value: due])
++        TotalSilence.forgetHeld(defaults: defaults)
++        #expect(TotalSilence.heldAlarms(defaults: defaults).isEmpty)
++    }
++
++    @Test("Urgent Low vibrates unless it was silenced") func urgentLowChoice() {
++        #expect(TotalSilence.urgentLowVibrates(defaults: defaults))
++        TotalSilence.setUrgentLowVibrates(false, defaults: defaults)
++        #expect(!TotalSilence.urgentLowVibrates(defaults: defaults))
++        TotalSilence.setUrgentLowVibrates(true, defaults: defaults)
++        #expect(TotalSilence.urgentLowVibrates(defaults: defaults))
++    }
++
++    @Test("Only Urgent Low vibrates") func urgentLowOnly() {
++        #expect(UrgentLowVibration.applies(to: alert()))
++        let low = Alert.Identifier(managerIdentifier: "Trio", alertIdentifier: "glucose.low.1")
++        #expect(!UrgentLowVibration.applies(to: alert(identifier: low)))
++    }
++
++    @Test("It vibrates at once and every 15 minutes, and stops before the end") func vibrations() {
++        let requests = UrgentLowVibration.requests(for: alert(), until: now.addingTimeInterval(3600), now: now)
++        #expect(requests.map { ($0.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval } == [nil, 900, 1800, 2700])
++        #expect(requests.allSatisfy { $0.content.sound != nil })
++        // Every one must be removable, even in the longest silence.
++        let longest = UrgentLowVibration.requests(for: alert(), until: now.addingTimeInterval(180 * 60), now: now)
++        #expect(longest.map(\.identifier) == UrgentLowVibration.identifiers(for: alert().identifier))
++    }
++
++    @Test("Nothing longer than three hours is offered") func longest() {
++        #expect(TotalSilence.options.max() == 180)
++    }
++}
