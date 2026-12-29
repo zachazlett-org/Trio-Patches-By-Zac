@@ -24,10 +24,10 @@ index 5f94432f7..9c2f42944 100644
                      }.padding(.vertical)
 diff --git a/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift b/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift
 new file mode 100644
-index 000000000..2e4250f1a
+index 000000000..b6f21838f
 --- /dev/null
 +++ b/Trio/Sources/Modules/TotalSilence/TotalSilenceView.swift
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,298 @@
 +import Combine
 +import LocalAuthentication
 +import SwiftUI
@@ -109,6 +109,8 @@ index 000000000..2e4250f1a
 +                "Silence Everything is on until \(until.formatted(.timeOfDay)). If you turn alarms back on, any alarm that is still going on will sound right away."
 +            )
 +        }
++        // Keeps the highlighted button of the pop-up readable.
++        .tint(.blue)
 +    }
 +
 +    private func end() {
@@ -185,6 +187,9 @@ index 000000000..2e4250f1a
 +                Text(errorMessage ?? "")
 +            }
 +        }
++        // The Notifications screen's accent is white in dark mode, which fills the
++        // highlighted button of the pop-up with white behind white text.
++        .tint(.blue)
 +    }
 +
 +    private func activeSection(until: Date) -> some View {
