@@ -159,12 +159,12 @@ index 000000000..b6f21838f
 +            }
 +            .task { await checkFocus() }
 +            // Back from iPhone Settings, where the filter is added.
-+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
++            .onReceive(Foundation.NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
 +                Task { await checkFocus() }
 +            }
 +            // The focus filter ran while this screen is open.
 +            .onReceive(
-+                NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main)
++                Foundation.NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main)
 +            ) { _ in
 +                refresh()
 +            }
