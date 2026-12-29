@@ -1,0 +1,1041 @@
+diff --git a/LiveActivity/Views/LiveActivityAlarmView.swift b/LiveActivity/Views/LiveActivityAlarmView.swift
+new file mode 100644
+index 000000000..a4b0aef17
+--- /dev/null
++++ b/LiveActivity/Views/LiveActivityAlarmView.swift
+@@ -0,0 +1,64 @@
++import SwiftUI
++import WidgetKit
++
++/// A vibrating alarm on the Lock Screen and in the Dynamic Island.
++struct LiveActivityAlarmView: View {
++    let alarm: LiveActivityAttributes.AlarmInfo
++
++    var body: some View {
++        HStack(spacing: 10) {
++            Image(systemName: "bell.badge.fill")
++                .font(.title3)
++                .foregroundStyle(.orange)
++            VStack(alignment: .leading, spacing: 1) {
++                Text(verbatim: alarm.title)
++                    .font(.headline)
++                    .lineLimit(1)
++                Text(verbatim: alarm.body)
++                    .font(.subheadline)
++                    .lineLimit(2)
++            }
++            .minimumScaleFactor(0.7)
++            Spacer(minLength: 0)
++        }
++        .padding(.horizontal, 10)
++        .padding(.vertical, 6)
++        .background(Color.orange.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
++        .accessibilityElement(children: .combine)
++    }
++}
++
++/// A vibrating alarm in the small layout that CarPlay and Apple Watch use. Keeps the current glucose in view.
++struct LiveActivityAlarmSmallView: View {
++    let context: ActivityViewContext<LiveActivityAttributes>
++    let alarm: LiveActivityAttributes.AlarmInfo
++    let glucoseColor: Color
++
++    var body: some View {
++        VStack(alignment: .leading, spacing: 2) {
++            HStack(spacing: 4) {
++                Image(systemName: "bell.badge.fill")
++                Text(verbatim: alarm.title)
++            }
++            .font(.headline)
++            .foregroundStyle(.orange)
++            .lineLimit(1)
++            .minimumScaleFactor(0.6)
++
++            Text(verbatim: alarm.body)
++                .font(.caption)
++                .lineLimit(2)
++                .minimumScaleFactor(0.7)
++
++            HStack {
++                LiveActivityBGAndTrendView(context: context, size: .compact, glucoseColor: glucoseColor)
++                    .font(.headline)
++                Spacer()
++                LiveActivityUpdatedLabelView(context: context, isDetailedLayout: false)
++                    .font(.caption2)
++            }
++            .lineLimit(1)
++            .minimumScaleFactor(0.6)
++        }
++    }
++}
+diff --git a/LiveActivity/Views/LiveActivityView.swift b/LiveActivity/Views/LiveActivityView.swift
+index b89dc838f..10dc0a879 100644
+--- a/LiveActivity/Views/LiveActivityView.swift
++++ b/LiveActivity/Views/LiveActivityView.swift
+@@ -20,3 +20,7 @@ struct LiveActivityView: View {
+     var body: some View {
+-        if isWatchOS, context.state.useDetailedViewWatchOS {
++        if isWatchOS, let alarm = context.state.alarm {
++            LiveActivityAlarmSmallView(context: context, alarm: alarm, glucoseColor: glucoseColor)
++                .addLiveActivityModifiers(isWatchOS: true)
++
++        } else if isWatchOS, context.state.useDetailedViewWatchOS {
+             VStack {
+@@ -53,8 +57,14 @@ struct LiveActivityView: View {
+             VStack {
+-                LiveActivityChartView(context: context, additionalState: context.state.detailedViewState)
+-                    .frame(maxWidth: UIScreen.main.bounds.width * 0.9)
+-                    .frame(height: 80)
++                Group {
++                    if let alarm = context.state.alarm {
++                        LiveActivityAlarmView(alarm: alarm)
++                    } else {
++                        LiveActivityChartView(context: context, additionalState: context.state.detailedViewState)
++                    }
++                }
++                .frame(maxWidth: UIScreen.main.bounds.width * 0.9)
++                .frame(height: 80)
+                     .overlay(alignment: .topLeading) {
+                         HStack(spacing: 4) {
+-                            if context.state.detailedViewState.isOverrideActive {
++                            if context.state.alarm == nil, context.state.detailedViewState.isOverrideActive {
+                                 Text(context.state.detailedViewState.overrideName)
+@@ -69,3 +79,3 @@ struct LiveActivityView: View {
+                             }
+-                            if context.state.detailedViewState.isTempTargetActive {
++                            if context.state.alarm == nil, context.state.detailedViewState.isTempTargetActive {
+                                 Text(context.state.detailedViewState.tempTargetName)
+@@ -195,3 +205,8 @@ struct LiveActivityView: View {
+ 
+-            Group {
++            VStack(spacing: 4) {
++                if let alarm = context.state.alarm {
++                    LiveActivityAlarmView(alarm: alarm)
++                        // The largest font size has no padding of its own.
++                        .padding(.top, simpleViewStyle.fontSize.verticalPadding == 0 ? 10 : 0)
++                }
+                 if context.state.isInitialState {
+@@ -249,2 +264,4 @@ struct LiveActivityExpandedBottomView: View {
+             Text("Live Activity Expired. Open Trio to Refresh").minimumScaleFactor(0.01)
++        } else if let alarm = context.state.alarm {
++            LiveActivityAlarmView(alarm: alarm)
+         } else if context.state.useDetailedViewIOS {
+diff --git a/Trio Watch App Extension/Alarms/WatchAlarms.swift b/Trio Watch App Extension/Alarms/WatchAlarms.swift
+index 3ce2ebccd..e622f6e80 100644
+--- a/Trio Watch App Extension/Alarms/WatchAlarms.swift	
++++ b/Trio Watch App Extension/Alarms/WatchAlarms.swift	
+@@ -105,2 +105,30 @@ import WatchKit
+ 
++    /// Alarms the phone sent that were already shown; each can arrive more than once.
++    private var shownPhoneAlarms = Set<String>()
++
++    /// Shows an alarm that only vibrates on the phone. The phone sends it only while it is in use, when iOS doesn't
++    /// forward the notification. Returns false if `message` is something else.
++    nonisolated static func handlePhoneMessage(_ message: [String: Any]) -> Bool {
++        guard let alarm = message[WatchMessageKeys.phoneAlarm] as? [String: Any] else { return false }
++        guard let id = alarm[WatchMessageKeys.phoneAlarmID] as? String,
++              let title = alarm[WatchMessageKeys.phoneAlarmTitle] as? String,
++              let body = alarm[WatchMessageKeys.phoneAlarmBody] as? String,
++              let sent = alarm[WatchMessageKeys.date] as? TimeInterval
++        else { return true }
++        Task { @MainActor in shared.show(phoneAlarm: id, title: title, body: body, sent: Date(timeIntervalSince1970: sent)) }
++        return true
++    }
++
++    private func show(phoneAlarm id: String, title: String, body: String, sent: Date) {
++        // Queued while the watch was away: no longer current.
++        guard Date().timeIntervalSince(sent) < 5 * 60 else {
++            WatchLogger.shared.info(.data, "Phone alarm from \(sent) is old, skipped: \(title)")
++            return
++        }
++        // Its own identifier: with the phone's, the system would show it on the phone only.
++        guard shownPhoneAlarms.insert("\(id) \(sent.timeIntervalSince1970)").inserted else { return }
++        notify(id: Self.notificationPrefix + "phone." + id, title: title, body: body)
++        WatchLogger.shared.info(.data, "Phone alarm shown: \(title) \(body)")
++    }
++
+     func notify(
+diff --git a/Trio Watch App Extension/Alarms/WatchNotificationHandler.swift b/Trio Watch App Extension/Alarms/WatchNotificationHandler.swift
+index f78e96857..4ccdf3e1c 100644
+--- a/Trio Watch App Extension/Alarms/WatchNotificationHandler.swift	
++++ b/Trio Watch App Extension/Alarms/WatchNotificationHandler.swift	
+@@ -7,2 +7,5 @@ final class WatchNotificationHandler: NSObject, UNUserNotificationCenterDelegate
+ 
++    /// The phone's `AlertUserInfoKey.managerIdentifier`.
++    private static let phoneAlertKey = "trio.alert.managerIdentifier"
++
+     override private init() {
+@@ -31,3 +34,4 @@ final class WatchNotificationHandler: NSObject, UNUserNotificationCenterDelegate
+     /// Shows the watch's own alarms even when Trio is open on the wrist: the phone can't show them for readings it
+-    /// doesn't have. Everything else keeps the system's default handling (kristinkand/Trio e5f1b34).
++    /// doesn't have. The phone's own alarms, which carry their alert identifier, show as well; watchOS would otherwise
++    /// drop them here. Everything else keeps the system's default handling (kristinkand/Trio e5f1b34).
+     func userNotificationCenter(
+@@ -37,3 +41,5 @@ final class WatchNotificationHandler: NSObject, UNUserNotificationCenterDelegate
+     ) {
+-        if notification.request.identifier.hasPrefix(WatchAlarms.notificationPrefix) {
++        if notification.request.identifier.hasPrefix(WatchAlarms.notificationPrefix)
++            || notification.request.content.userInfo[Self.phoneAlertKey] is String
++        {
+             completionHandler([.banner, .list, .sound])
+diff --git a/Trio Watch App Extension/State/WatchState.swift b/Trio Watch App Extension/State/WatchState.swift
+index dfedc23dd..b2c3f6517 100644
+--- a/Trio Watch App Extension/State/WatchState.swift	
++++ b/Trio Watch App Extension/State/WatchState.swift	
+@@ -403,2 +403,3 @@ import WidgetKit
+         if WatchLogger.shared.handlePhoneMessage(message) { return }
++        if WatchAlarms.handlePhoneMessage(message) { return }
+ 
+@@ -436,2 +437,3 @@ import WidgetKit
+         if WatchLogger.shared.handlePhoneMessage(userInfo) { return }
++        if WatchAlarms.handlePhoneMessage(userInfo) { return }
+         handleIncomingWatchStatePayload(userInfo)
+diff --git a/Trio/Resources/Sounds/vibrate_only_silence.caf b/Trio/Resources/Sounds/vibrate_only_silence.caf
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9846e342f72e9f702ce75d52501dde6c11da956
+GIT binary patch
+literal 16068
+zcmeIo!3lsc5Cp)}3M|1&#8yJ0F9ktMurFH^6U&%^g=6<}TG!|z%5vst#`&4+wH<l?
+hyFTLksu@bUQtPMt-vIys000000000000000AYOva2&@1A
+
+literal 0
+HcmV?d00001
+
+diff --git a/Trio/Sources/Application/TrioApp.swift b/Trio/Sources/Application/TrioApp.swift
+index 7c4316638..ed4adf12c 100644
+--- a/Trio/Sources/Application/TrioApp.swift
++++ b/Trio/Sources/Application/TrioApp.swift
+@@ -74,2 +74,3 @@ extension Notification.Name {
+         _ = resolver.resolve(WatchManager.self)!
++        WatchAlarmRelay.start(with: resolver.resolve(TrioAlertManager.self)!)
+         _ = resolver.resolve(ContactImageManager.self)!
+diff --git a/Trio/Sources/Models/GlucoseAlerts/DeviceAlertSeverityConfig.swift b/Trio/Sources/Models/GlucoseAlerts/DeviceAlertSeverityConfig.swift
+index 639581eee..3ae3f7628 100644
+--- a/Trio/Sources/Models/GlucoseAlerts/DeviceAlertSeverityConfig.swift
++++ b/Trio/Sources/Models/GlucoseAlerts/DeviceAlertSeverityConfig.swift
+@@ -16,2 +16,4 @@ struct DeviceAlertSeverityConfig: Codable, Equatable, Identifiable {
+     var playsSound: Bool
++    /// Vibrate instead of playing a sound. See `AlarmSoundSettings`.
++    var vibrates: Bool
+     /// When true, alarms in this tier bypass Focus Mode / silent switch
+@@ -33,2 +35,3 @@ struct DeviceAlertSeverityConfig: Codable, Equatable, Identifiable {
+         playsSound = severity.defaultPlaysSound
++        vibrates = false
+         overridesSilenceAndDND = severity.defaultOverridesSilenceAndDND
+@@ -45,2 +48,3 @@ struct DeviceAlertSeverityConfig: Codable, Equatable, Identifiable {
+         case playsSound
++        case vibrates
+         case overridesSilenceAndDND
+@@ -56,2 +60,3 @@ struct DeviceAlertSeverityConfig: Codable, Equatable, Identifiable {
+         playsSound = try container.decodeIfPresent(Bool.self, forKey: .playsSound) ?? severity.defaultPlaysSound
++        vibrates = try container.decodeIfPresent(Bool.self, forKey: .vibrates) ?? false
+         overridesSilenceAndDND = try container.decodeIfPresent(
+diff --git a/Trio/Sources/Models/GlucoseAlerts/GlucoseAlert.swift b/Trio/Sources/Models/GlucoseAlerts/GlucoseAlert.swift
+index 9404915af..0eb0d7477 100644
+--- a/Trio/Sources/Models/GlucoseAlerts/GlucoseAlert.swift
++++ b/Trio/Sources/Models/GlucoseAlerts/GlucoseAlert.swift
+@@ -18,2 +18,4 @@ struct GlucoseAlert: Identifiable, Codable, Equatable {
+     var playsSound: Bool
++    /// Vibrate instead of playing a sound. See `AlarmSoundSettings`.
++    var vibrates: Bool
+     /// When true, this alarm bypasses Focus Mode / silent switch
+@@ -36,2 +38,3 @@ struct GlucoseAlert: Identifiable, Codable, Equatable {
+         playsSound = true
++        vibrates = false
+         overridesSilenceAndDND = type.defaultOverridesSilenceAndDND
+@@ -60,2 +63,3 @@ struct GlucoseAlert: Identifiable, Codable, Equatable {
+         case playsSound
++        case vibrates
+         case overridesSilenceAndDND
+@@ -75,2 +79,3 @@ struct GlucoseAlert: Identifiable, Codable, Equatable {
+         playsSound = try container.decodeIfPresent(Bool.self, forKey: .playsSound) ?? true
++        vibrates = try container.decodeIfPresent(Bool.self, forKey: .vibrates) ?? false
+         overridesSilenceAndDND = try container.decodeIfPresent(
+diff --git a/Trio/Sources/Models/WatchMessageKeys.swift b/Trio/Sources/Models/WatchMessageKeys.swift
+index d0236fb8d..e7afe6d9a 100644
+--- a/Trio/Sources/Models/WatchMessageKeys.swift
++++ b/Trio/Sources/Models/WatchMessageKeys.swift
+@@ -69,2 +69,8 @@ enum WatchMessageKeys {
+ 
++    // Phone to watch: an alarm that only vibrates on the phone (`WatchAlarmRelay`)
++    static let phoneAlarm = "phoneAlarm"
++    static let phoneAlarmID = "id"
++    static let phoneAlarmTitle = "title"
++    static let phoneAlarmBody = "body"
++
+     // Notification Actions
+diff --git a/Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmEditorView.swift b/Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmEditorView.swift
+index 227ec9068..c84492e7a 100644
+--- a/Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmEditorView.swift
++++ b/Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmEditorView.swift
+@@ -59,2 +59,3 @@ struct DeviceAlarmEditorView: View {
+                     playsSound: $working.playsSound,
++                    vibrates: $working.vibrates,
+                     soundFilename: $working.soundFilename,
+diff --git a/Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmsRootView.swift b/Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmsRootView.swift
+index dd3bce3e0..0979fb708 100644
+--- a/Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmsRootView.swift
++++ b/Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmsRootView.swift
+@@ -176,4 +176,4 @@ extension DeviceAlarms {
+                 HStack(spacing: 4) {
+-                    Image(systemName: config.playsSound ? "speaker.wave.2.fill" : "speaker.slash.fill")
+-                    Text(config.playsSound ? "Sound on" : "Sound off")
++                    Image(systemName: config.soundSummaryIcon)
++                    Text(config.soundSummaryText)
+                 }
+diff --git a/Trio/Sources/Modules/GlucoseAlerts/View/Components/AlarmAudioSection.swift b/Trio/Sources/Modules/GlucoseAlerts/View/Components/AlarmAudioSection.swift
+index 33dd34377..ec05603c3 100644
+--- a/Trio/Sources/Modules/GlucoseAlerts/View/Components/AlarmAudioSection.swift
++++ b/Trio/Sources/Modules/GlucoseAlerts/View/Components/AlarmAudioSection.swift
+@@ -5,2 +5,4 @@ struct AlarmAudioSection: View {
+     @Binding var playsSound: Bool
++    /// Nil hides the Vibrate Only option (Urgent Low).
++    var vibrates: Binding<Bool>?
+     @Binding var soundFilename: String
+@@ -11,5 +13,42 @@ struct AlarmAudioSection: View {
+ 
++    @State private var showVibrateWarning = false
++
++    private var isVibrateOnly: Bool { !playsSound && vibrates?.wrappedValue == true }
++
+     var body: some View {
+-        Section(header: Text("Alert Sound")) {
+-            Toggle("Play Sound", isOn: $playsSound)
++        Section(header: Text("Alert Sound"), footer: vibrateFooter) {
++            Toggle("Play Sound", isOn: Binding(
++                get: { playsSound },
++                set: { isOn in
++                    playsSound = isOn
++                    // Vibrate Only is always chosen through its warning, never left over from before.
++                    vibrates?.wrappedValue = false
++                }
++            ))
++
++            if let vibrates {
++                Toggle("Vibrate Only", isOn: Binding(
++                    get: { isVibrateOnly },
++                    set: { isOn in
++                        if isOn {
++                            showVibrateWarning = true
++                        } else {
++                            // Goes back to sound, never to a silent alarm.
++                            vibrates.wrappedValue = false
++                            playsSound = true
++                        }
++                    }
++                ))
++                .alert("You Won't Hear This Alarm", isPresented: $showVibrateWarning) {
++                    Button("Cancel", role: .cancel) {}
++                    Button("Use Vibrate Only") {
++                        vibrates.wrappedValue = true
++                        playsSound = false
++                    }
++                } message: {
++                    Text(
++                        "Your phone will only vibrate, with no audible alarm. You could miss it while you sleep or are away from your phone. While CarPlay is connected, it plays its sound instead."
++                    )
++                }
++            }
+ 
+@@ -37,2 +76,10 @@ struct AlarmAudioSection: View {
+     }
++
++    @ViewBuilder private var vibrateFooter: some View {
++        if isVibrateOnly {
++            Text(
++                "This alarm vibrates without a sound, so it is easier to miss, especially while you sleep. A Focus can hold it back unless Override Silence & Focus Mode is on. While CarPlay is connected, it plays its sound instead."
++            )
++        }
++    }
+ }
+diff --git a/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift b/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
+index 79a3e18f7..a0dafd094 100644
+--- a/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
++++ b/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
+@@ -65,2 +65,3 @@ struct GlucoseAlertEditorView: View {
+                     playsSound: $working.playsSound,
++                    vibrates: working.allowsVibrateOnly ? $working.vibrates : nil,
+                     soundFilename: $working.soundFilename,
+diff --git a/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertsRootView.swift b/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertsRootView.swift
+index 5e45e1a46..e2be81181 100644
+--- a/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertsRootView.swift
++++ b/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertsRootView.swift
+@@ -331,4 +331,4 @@ extension GlucoseAlerts {
+                 HStack(spacing: 4) {
+-                    Image(systemName: alarm.playsSound ? "speaker.wave.2.fill" : "speaker.slash.fill")
+-                    Text(alarm.playsSound ? "Sound on" : "Sound off")
++                    Image(systemName: alarm.soundSummaryIcon)
++                    Text(alarm.soundSummaryText)
+                 }
+diff --git a/Trio/Sources/Services/Alerts/AlarmVibration.swift b/Trio/Sources/Services/Alerts/AlarmVibration.swift
+new file mode 100644
+index 000000000..50bdf5919
+--- /dev/null
++++ b/Trio/Sources/Services/Alerts/AlarmVibration.swift
+@@ -0,0 +1,274 @@
++import AudioToolbox
++import AVFoundation
++import Combine
++import Foundation
++import LoopKit
++import UserNotifications
++
++/// The sound settings shared by glucose alarms and Device Alarms.
++protocol AlarmSoundSettings {
++    var playsSound: Bool { get }
++    /// Vibrate instead of playing a sound. Only matters while `playsSound` is off.
++    var vibrates: Bool { get }
++    var soundFilename: String { get }
++    var allowsVibrateOnly: Bool { get }
++}
++
++extension AlarmSoundSettings {
++    var isVibrateOnly: Bool { allowsVibrateOnly && !playsSound && vibrates }
++
++    /// What the alarm is issued with; nil is fully silent.
++    var alertSound: Alert.Sound? {
++        if playsSound { return .sound(name: soundFilename) }
++        return isVibrateOnly ? .vibrate : nil
++    }
++
++    var soundSummaryIcon: String {
++        if playsSound { return "speaker.wave.2.fill" }
++        return isVibrateOnly ? "iphone.radiowaves.left.and.right" : "speaker.slash.fill"
++    }
++
++    var soundSummaryText: String {
++        if playsSound { return String(localized: "Sound on") }
++        return isVibrateOnly ? String(localized: "Vibrate only") : String(localized: "Sound off")
++    }
++}
++
++extension GlucoseAlert: AlarmSoundSettings {
++    /// Urgent Low is the safety floor and keeps its original sound options.
++    var allowsVibrateOnly: Bool { type != .urgentLow }
++}
++
++extension DeviceAlertSeverityConfig: AlarmSoundSettings {
++    var allowsVibrateOnly: Bool { true }
++}
++
++/// The tone a Vibrate Only alarm plays while CarPlay is connected. The alert is issued
++/// as `.vibrate`, so the tone chosen for the alarm travels in its metadata.
++enum CarSound {
++    private static let key = "trio.carSound"
++
++    static func metadata(for alarm: AlarmSoundSettings, adding existing: Alert.Metadata? = nil) -> Alert.Metadata? {
++        guard alarm.isVibrateOnly else { return existing }
++        var metadata = existing ?? [:]
++        metadata[key] = Alert.MetadataValue(alarm.soundFilename)
++        return metadata
++    }
++
++    /// The same alert with its tone, or nil if it isn't a Vibrate Only alarm.
++    static func sounding(_ alert: Alert) -> Alert? {
++        guard alert.sound == .vibrate, let filename = alert.metadata?[key]?.wrapped as? String else { return nil }
++        return Alert(
++            identifier: alert.identifier,
++            foregroundContent: alert.foregroundContent,
++            backgroundContent: alert.backgroundContent,
++            trigger: alert.trigger,
++            interruptionLevel: alert.interruptionLevel,
++            sound: .sound(name: filename),
++            metadata: alert.metadata
++        )
++    }
++}
++
++/// A silent sound file. iOS only vibrates for a notification that has a sound,
++/// so a vibrate-only alarm is posted with this one.
++enum SilentAlarmSound {
++    /// The file in `Library/Sounds`, where iOS looks for notification sounds.
++    /// Nil if it could not be written.
++    static let url: URL? = {
++        guard let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
++        else { return nil }
++        let folder = library.appendingPathComponent(BaseTrioAlertManager.soundsDirectoryName, isDirectory: true)
++        let file = folder.appendingPathComponent("trio_vibrate_only.wav")
++        do {
++            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++            try SilentAlarmSound.wav().write(to: file, options: .atomic)
++            return file
++        } catch {
++            warning(.alerts, "Could not write the silent sound for vibrate-only alarms", error: error)
++            return nil
++        }
++    }()
++
++    /// Falls back to the default sound: too loud is safer than an alarm nobody notices.
++    static func notificationSound() -> UNNotificationSound {
++        guard let url else { return .default }
++        return UNNotificationSound(named: UNNotificationSoundName(rawValue: url.lastPathComponent))
++    }
++
++    /// The same silence as a file in the app bundle, for Live Activity alerts:
++    /// those don't reliably find sounds in `Library/Sounds`.
++    static let bundledFileName = "vibrate_only_silence.caf"
++
++    /// One second of silence: 8 kHz, 16-bit, mono.
++    static func wav() -> Data {
++        let sampleRate: UInt32 = 8000
++        let byteCount = sampleRate * 2
++        var data = Data()
++        func append<T: FixedWidthInteger>(_ value: T) {
++            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
++        }
++        data.append(contentsOf: Array("RIFF".utf8))
++        append(36 + byteCount)
++        data.append(contentsOf: Array("WAVEfmt ".utf8))
++        append(UInt32(16)) // format chunk size
++        append(UInt16(1)) // PCM
++        append(UInt16(1)) // mono
++        append(sampleRate)
++        append(byteCount) // bytes per second
++        append(UInt16(2)) // bytes per sample
++        append(UInt16(16)) // bits per sample
++        data.append(contentsOf: Array("data".utf8))
++        append(byteCount)
++        data.append(Data(count: Int(byteCount)))
++        return data
++    }
++}
++
++/// Vibrates the phone itself, the same way `CriticalAlertAudioPlayer` plays sounds:
++/// for alarms with Override Silence & Focus on, whose notification can be held back
++/// by a Focus. Also finds out whether CarPlay is connected, where a Vibrate Only alarm
++/// plays its sound instead (`CarSound`). Only works while Trio is running.
++@MainActor final class AlarmVibrator {
++    static let shared = AlarmVibrator()
++
++    /// One vibration a second.
++    static let repeats = 10
++
++    /// The alert that is vibrating, or nil.
++    private var owner: Alert.Identifier?
++    private var task: Task<Void, Never>?
++
++    private init() {}
++
++    /// - Parameters:
++    ///   - onlyInCar: vibrate only if CarPlay is connected, and never take over from
++    ///     another alarm that is vibrating.
++    ///   - inCar: called if CarPlay is connected. Returns true if it alerts the user
++    ///     itself, so this doesn't have to.
++    func start(for identifier: Alert.Identifier, onlyInCar: Bool = false, inCar: (@MainActor () -> Bool)? = nil) {
++        if onlyInCar, let owner, owner != identifier { return }
++        task?.cancel()
++        owner = identifier
++        task = Task {
++            let taskName = "Alarm vibration"
++            var backgroundTask = startBackgroundTask(withName: taskName)
++            defer { endBackgroundTaskSafely(&backgroundTask, taskName: taskName) }
++
++            // iOS ignores vibration requests from a background app unless it is playing audio.
++            let silence = SilentLoop()
++            silence.start()
++            defer { silence.stop() }
++
++            let isInCar = await silence.reachesCar()
++            if Task.isCancelled { return }
++            guard isInCar || !onlyInCar else {
++                finish(identifier)
++                return
++            }
++            if isInCar, let inCar, inCar() {
++                info(.alerts, "Alert \(identifier.value) plays its sound instead of vibrating, CarPlay connected")
++                // Hold the background task while the sound starts.
++                try? await Task.sleep(for: .seconds(CriticalAlertAlarmScheduler.immediateFireDelay + 1))
++                if Task.isCancelled { return }
++                finish(identifier)
++                return
++            }
++            info(.alerts, "Alert \(identifier.value) vibrating, CarPlay \(isInCar ? "connected" : "not connected")")
++
++            for _ in 0 ..< Self.repeats {
++                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
++                try? await Task.sleep(for: .seconds(1))
++                if Task.isCancelled { return }
++            }
++            finish(identifier)
++        }
++    }
++
++    private func finish(_ identifier: Alert.Identifier) {
++        guard owner == identifier else { return }
++        owner = nil
++        task = nil
++    }
++
++    /// Stops only if `identifier` is the alert that is vibrating.
++    func stop(for identifier: Alert.Identifier) {
++        guard owner == identifier else { return }
++        owner = nil
++        task?.cancel()
++        task = nil
++    }
++}
++
++/// Plays silence in a mixing session, so music carries on. The session is not
++/// deactivated afterwards, because that could stop another alarm's sound.
++/// Audio calls can block, so they run on a serial queue; hence `@unchecked Sendable`.
++private final class SilentLoop: @unchecked Sendable {
++    private let queue = DispatchQueue(label: "org.nightscout.Trio.AlarmVibration", qos: .userInteractive)
++    private var player: AVAudioPlayer?
++
++    func start() {
++        queue.async {
++            do {
++                let session = AVAudioSession.sharedInstance()
++                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
++                try session.setActive(true, options: [])
++                let player = try AVAudioPlayer(data: SilentAlarmSound.wav())
++                player.numberOfLoops = -1
++                player.volume = 0
++                player.play()
++                self.player = player
++            } catch {
++                warning(.alerts, "Silent audio for alarm vibration failed", error: error)
++            }
++        }
++    }
++
++    /// Whether audio goes to CarPlay. iOS often hides that from a background app until
++    /// its audio has been playing for a moment, so this looks for a second and a half.
++    func reachesCar() async -> Bool {
++        for _ in 0 ..< 8 {
++            try? await Task.sleep(for: .milliseconds(200))
++            if Task.isCancelled { return false }
++            let found = await withCheckedContinuation { continuation in
++                queue.async {
++                    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
++                    continuation.resume(returning: outputs.contains { $0.portType == .carAudio })
++                }
++            }
++            if found { return true }
++        }
++        return false
++    }
++
++    func stop() {
++        queue.async {
++            self.player?.stop()
++            self.player = nil
++        }
++    }
++}
++
++/// An alarm that vibrates without a sound, for the Live Activity to show.
++struct VibratingAlarm: Equatable {
++    let id: String
++    let title: String
++    let body: String
++}
++
++extension TrioModalAlertScheduler {
++    /// The vibrating alarms that are active, most severe first. An alarm leaves
++    /// the list when it is dismissed, snoozed or no longer applies.
++    var vibratingAlarms: AnyPublisher<[VibratingAlarm], Never> {
++        $active
++            .map(Self.vibratingAlarms(in:))
++            .removeDuplicates()
++            .eraseToAnyPublisher()
++    }
++
++    static func vibratingAlarms(in alerts: [LoopKit.Alert]) -> [VibratingAlarm] {
++        alerts.filter { $0.sound == .vibrate }.map {
++            VibratingAlarm(id: $0.identifier.value, title: $0.backgroundContent.title, body: $0.backgroundContent.body)
++        }
++    }
++}
+diff --git a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
+index 53b34822f..9d9069f3d 100644
+--- a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
++++ b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
+@@ -428,3 +428,4 @@ final class GlucoseAlertCoordinator: Injectable {
+             interruptionLevel: alarm.overridesSilenceAndDND ? .critical : .timeSensitive,
+-            sound: alarm.playsSound ? .sound(name: alarm.soundFilename) : nil
++            sound: alarm.alertSound,
++            metadata: CarSound.metadata(for: alarm)
+         )
+diff --git a/Trio/Sources/Services/Alerts/TrioAlertManager.swift b/Trio/Sources/Services/Alerts/TrioAlertManager.swift
+index 79039d34a..96cd638fe 100644
+--- a/Trio/Sources/Services/Alerts/TrioAlertManager.swift
++++ b/Trio/Sources/Services/Alerts/TrioAlertManager.swift
+@@ -199,2 +199,6 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+     private func playCriticalAudioFallbackIfNeeded(_ alert: Alert, muted: Bool) {
++        if alert.sound == .vibrate {
++            if !muted { vibrateIfNeeded(alert) }
++            return
++        }
+         guard alert.interruptionLevel == .critical, !muted else { return }
+@@ -221,3 +225,26 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+ 
++    /// While CarPlay is connected, a Vibrate Only alarm plays its sound instead, exactly
++    /// like an alarm with Play Sound on: iOS mutes vibration there. Otherwise, alarms that
++    /// override silence make the phone vibrate; for others, their notification does.
++    private func vibrateIfNeeded(_ alert: Alert) {
++        guard alert.interruptionLevel != .active else { return }
++        let isCritical = alert.interruptionLevel == .critical
++        Task { @MainActor in
++            // A lesser alarm must not disturb one that is sounding.
++            guard isCritical || criticalAudioPlayer?.isPlaying != true else { return }
++            AlarmVibrator.shared.start(for: alert.identifier, onlyInCar: !isCritical, inCar: { [weak self] in
++                guard let self, let sounding = CarSound.sounding(alert) else { return false }
++                if muter.shouldMute(at: Date()) {
++                    // Only alarms that pierce the snooze get here.
++                    playCriticalAudioFallbackIfNeeded(sounding, muted: false)
++                } else {
++                    alertDidFire(sounding)
++                }
++                return true
++            })
++        }
++    }
++
+     @MainActor private func stopCriticalAudio(for identifier: Alert.Identifier) {
++        AlarmVibrator.shared.stop(for: identifier)
+         guard criticalAudioOwner == identifier else { return }
+@@ -324,4 +351,4 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+             interruptionLevel: config.overridesSilenceAndDND ? .critical : entry.interruptionLevel,
+-            sound: config.playsSound ? .sound(name: config.soundFilename) : nil,
+-            metadata: alert.metadata
++            sound: config.alertSound,
++            metadata: CarSound.metadata(for: config, adding: alert.metadata)
+         )
+diff --git a/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift b/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
+index a2352f0ba..03a3fb895 100644
+--- a/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
++++ b/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
+@@ -44,2 +44,7 @@ final class TrioUserNotificationAlertScheduler {
+         content.interruptionLevel = alert.interruptionLevel.unNotificationLevel
++        // Trio has no critical-alert entitlement, and a vibrating alarm has no AlarmKit
++        // screen, so its pop-up uses the highest level that Trio is allowed.
++        if alert.sound == .vibrate, alert.interruptionLevel == .critical, case .immediate = alert.trigger {
++            content.interruptionLevel = .timeSensitive
++        }
+         content.sound = silenced ? nil : sound(for: alert, muted: muted, soundURL: soundURL)
+@@ -65,5 +70,6 @@ final class TrioUserNotificationAlertScheduler {
+         switch alert.sound {
+-        case .none,
+-             .vibrate:
++        case .none:
+             return isCritical ? .defaultCriticalSound(withAudioVolume: 0) : nil
++        case .vibrate:
++            return SilentAlarmSound.notificationSound()
+         case let .sound(name):
+diff --git a/Trio/Sources/Services/Alerts/WatchAlarmRelay.swift b/Trio/Sources/Services/Alerts/WatchAlarmRelay.swift
+new file mode 100644
+index 000000000..b914ebc2f
+--- /dev/null
++++ b/Trio/Sources/Services/Alerts/WatchAlarmRelay.swift
+@@ -0,0 +1,71 @@
++import Combine
++import Foundation
++import UIKit
++import WatchConnectivity
++
++/// Sends vibrating alarms to the watch app while the phone is in use.
++///
++/// iOS forwards a notification to Apple Watch only when the phone is locked or its
++/// screen is off, so a vibrating alarm that arrives while the phone is being used
++/// would never reach the wrist. The watch app posts the copy as its own notification.
++@MainActor final class WatchAlarmRelay {
++    private static let shared = WatchAlarmRelay()
++
++    /// Complication transfers are limited per day and also carry glucose; leave some for that.
++    private nonisolated static let reservedTransfers = 10
++
++    private var known = Set<String>()
++    private var subscription: AnyCancellable?
++
++    private init() {}
++
++    nonisolated static func start(with alertManager: TrioAlertManager) {
++        Task { @MainActor in
++            shared.subscription = alertManager.modalScheduler.vibratingAlarms.sink { alarms in
++                Task { @MainActor in shared.alarmsDidChange(alarms) }
++            }
++        }
++    }
++
++    private func alarmsDidChange(_ alarms: [VibratingAlarm]) {
++        let new = alarms.filter { !known.contains($0.id) }
++        known = Set(alarms.map(\.id))
++        // Locked: iOS forwards the notification itself, and a copy would alert twice.
++        guard UIApplication.shared.isProtectedDataAvailable else { return }
++        new.forEach(send)
++    }
++
++    private func send(_ alarm: VibratingAlarm) {
++        guard WCSession.isSupported() else { return }
++        let session = WCSession.default
++        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
++        let message = Self.message(for: alarm, at: Date())
++
++        info(.watch, "Alert \(alarm.id) sent to the watch app, reachable: \(session.isReachable)")
++        guard session.isReachable else {
++            Self.queue(message, on: session)
++            return
++        }
++        session.sendMessage(message, replyHandler: nil) { error in
++            warning(.watch, "Sending an alarm to the watch failed, queued instead", error: error)
++            Self.queue(message, on: session)
++        }
++    }
++
++    /// Both ways, since the fast one can be replaced by a glucose update. The watch shows an alarm only once.
++    private nonisolated static func queue(_ message: [String: Any], on session: WCSession) {
++        if session.isComplicationEnabled, session.remainingComplicationUserInfoTransfers > reservedTransfers {
++            session.transferCurrentComplicationUserInfo(message)
++        }
++        session.transferUserInfo(message)
++    }
++
++    nonisolated static func message(for alarm: VibratingAlarm, at date: Date) -> [String: Any] {
++        [WatchMessageKeys.phoneAlarm: [
++            WatchMessageKeys.phoneAlarmID: alarm.id,
++            WatchMessageKeys.phoneAlarmTitle: alarm.title,
++            WatchMessageKeys.phoneAlarmBody: alarm.body,
++            WatchMessageKeys.date: date.timeIntervalSince1970
++        ] as [String: Any]]
++    }
++}
+diff --git a/Trio/Sources/Services/LiveActivity/LiveActivityAttributes.swift b/Trio/Sources/Services/LiveActivity/LiveActivityAttributes.swift
+index 68401f47c..cbcc059eb 100644
+--- a/Trio/Sources/Services/LiveActivity/LiveActivityAttributes.swift
++++ b/Trio/Sources/Services/LiveActivity/LiveActivityAttributes.swift
+@@ -42,3 +42,3 @@ struct LiveActivityAttributes: ActivityAttributes {
+         let simpleViewStyle: SimpleViewStyle
+-        let detailedViewState: ContentAdditionalState
++        var detailedViewState: ContentAdditionalState
+ 
+@@ -46,2 +46,22 @@ struct LiveActivityAttributes: ActivityAttributes {
+         let isInitialState: Bool
++
++        /// The vibrating alarm that is active, if any.
++        var alarm: AlarmInfo? = nil
++
++        /// Shows the alarm in place of the chart, and leaves out the chart's data:
++        /// iOS rejects a Live Activity update that is too large.
++        func showing(_ alarm: AlarmInfo) -> ContentState {
++            var state = self
++            state.alarm = alarm
++            state.detailedViewState.chart = []
++            state.detailedViewState.minForecast = []
++            state.detailedViewState.maxForecast = []
++            state.detailedViewState.forecastLines = []
++            return state
++        }
++    }
++
++    struct AlarmInfo: Codable, Hashable {
++        let title: String
++        let body: String
+     }
+@@ -49,3 +69,3 @@ struct LiveActivityAttributes: ActivityAttributes {
+     struct ContentAdditionalState: Codable, Hashable {
+-        let chart: [ChartItem]
++        var chart: [ChartItem]
+         let rotationDegrees: Double
+@@ -65,5 +85,5 @@ struct LiveActivityAttributes: ActivityAttributes {
+         let widgetItems: [LiveActivityItem]
+-        let minForecast: [Int]
+-        let maxForecast: [Int]
+-        let forecastLines: [ForecastLine]
++        var minForecast: [Int]
++        var maxForecast: [Int]
++        var forecastLines: [ForecastLine]
+         let forecastDisplayType: String
+diff --git a/Trio/Sources/Services/LiveActivity/LiveActivityManager.swift b/Trio/Sources/Services/LiveActivity/LiveActivityManager.swift
+index e0ec99115..4d13c353e 100644
+--- a/Trio/Sources/Services/LiveActivity/LiveActivityManager.swift
++++ b/Trio/Sources/Services/LiveActivity/LiveActivityManager.swift
+@@ -58,2 +58,3 @@ final class LiveActivityData: ObservableObject {
+     @Injected() private var iobService: IOBService!
++    @Injected() private var trioAlertManager: TrioAlertManager!
+ 
+@@ -73,2 +74,7 @@ final class LiveActivityData: ObservableObject {
+ 
++    /// Vibrating alarms that are active, most severe first.
++    @MainActor private var vibratingAlarms: [VibratingAlarm] = []
++    /// A new alarm arrived, so the next update also alerts (Lock Screen, Dynamic Island, CarPlay).
++    @MainActor private var alarmNeedsAlert = false
++
+     /// A dispatch queue for handling Core Data change notifications.
+@@ -94,2 +100,5 @@ final class LiveActivityData: ObservableObject {
+         broadcaster.register(SettingsObserver.self, observer: self)
++        trioAlertManager.modalScheduler.vibratingAlarms.sink { [weak self] alarms in
++            Task { @MainActor in await self?.vibratingAlarmsDidChange(alarms) }
++        }.store(in: &subscriptions)
+         data.objectWillChange.sink { [weak self] in
+@@ -277,3 +286,3 @@ final class LiveActivityData: ObservableObject {
+                     debug(.liveActivity, "Updating Live Activity \(stillCurrent.activity.id)")
+-                    await stillCurrent.activity.update(content)
++                    await stillCurrent.activity.update(content, alertConfiguration: takeAlarmAlert(for: state))
+                 } else {
+@@ -341,3 +350,3 @@ final class LiveActivityData: ObservableObject {
+                 )
+-                await activity.update(updateContent)
++                await activity.update(updateContent, alertConfiguration: takeAlarmAlert(for: state))
+                 debug(.liveActivity, "Set initial content for Live Activity \(activity.id)")
+@@ -407,3 +416,3 @@ final class LiveActivityData: ObservableObject {
+ 
+-        let content = LiveActivityAttributes.ContentState(
++        var content = LiveActivityAttributes.ContentState(
+             new: bg,
+@@ -420,4 +429,30 @@ final class LiveActivityData: ObservableObject {
+ 
++        if let alarm = vibratingAlarms.first {
++            content = content.showing(.init(title: alarm.title, body: alarm.body))
++        }
++
+         await pushUpdate(content)
+     }
++
++    /// Shows vibrating alarms in the Live Activity, and takes them off once they end.
++    @MainActor private func vibratingAlarmsDidChange(_ alarms: [VibratingAlarm]) async {
++        guard alarms != vibratingAlarms else { return }
++        let known = Set(vibratingAlarms.map(\.id))
++        if alarms.contains(where: { !known.contains($0.id) }) { alarmNeedsAlert = true }
++        if alarms.isEmpty { alarmNeedsAlert = false }
++        vibratingAlarms = alarms
++        await pushCurrentContent()
++    }
++
++    /// The alert for an alarm that hasn't been announced yet. Its sound is silent, so the phone only vibrates.
++    @MainActor private func takeAlarmAlert(for state: LiveActivityAttributes.ContentState) -> AlertConfiguration? {
++        guard alarmNeedsAlert, let alarm = state.alarm else { return nil }
++        alarmNeedsAlert = false
++        info(.liveActivity, "Live Activity alerts for a vibrating alarm")
++        return AlertConfiguration(
++            title: "\(alarm.title)",
++            body: "\(alarm.body)",
++            sound: .named(SilentAlarmSound.bundledFileName)
++        )
++    }
+ }
+diff --git a/TrioTests/AlarmVibrationTests.swift b/TrioTests/AlarmVibrationTests.swift
+new file mode 100644
+index 000000000..b41baa23b
+--- /dev/null
++++ b/TrioTests/AlarmVibrationTests.swift
+@@ -0,0 +1,119 @@
++import AVFoundation
++import Foundation
++import LoopKit
++import Testing
++
++@testable import Trio
++
++@Suite("Trio Alerts: vibrate-only alarms") struct AlarmVibrationTests {
++    @Test("Urgent Low can never be vibrate-only") func urgentLowUntouched() {
++        var alarm = GlucoseAlert(type: .urgentLow)
++        alarm.vibrates = true
++        #expect(alarm.alertSound == .sound(name: alarm.soundFilename))
++        alarm.playsSound = false
++        #expect(alarm.alertSound == nil)
++        #expect(!alarm.isVibrateOnly)
++    }
++
++    @Test("Every other glucose alarm can vibrate instead of sounding") func otherGlucoseAlarms() {
++        for type in GlucoseAlertType.allCases where type != .urgentLow {
++            var alarm = GlucoseAlert(type: type)
++            #expect(alarm.alertSound == .sound(name: alarm.soundFilename))
++            alarm.playsSound = false
++            #expect(alarm.alertSound == nil)
++            alarm.vibrates = true
++            #expect(alarm.alertSound == .vibrate)
++        }
++    }
++
++    @Test("Play Sound wins over vibrate") func soundWins() {
++        var config = DeviceAlertSeverityConfig(severity: .critical)
++        config.vibrates = true
++        config.playsSound = true
++        #expect(config.alertSound == .sound(name: config.soundFilename))
++        config.playsSound = false
++        #expect(config.alertSound == .vibrate)
++    }
++
++    @Test("Saved settings from before this option keep vibrate off") func decodesOldSettings() throws {
++        var object = try #require(
++            JSONSerialization.jsonObject(with: JSONEncoder().encode(GlucoseAlert(type: .low))) as? [String: Any]
++        )
++        object["vibrates"] = nil
++        let decoded = try JSONDecoder().decode(GlucoseAlert.self, from: JSONSerialization.data(withJSONObject: object))
++        #expect(!decoded.vibrates)
++    }
++
++    @Test("The setting is saved") func roundTrip() throws {
++        var alarm = GlucoseAlert(type: .high)
++        alarm.playsSound = false
++        alarm.vibrates = true
++        let decoded = try JSONDecoder().decode(GlucoseAlert.self, from: JSONEncoder().encode(alarm))
++        #expect(decoded == alarm)
++    }
++
++    @Test("The Live Activity shows only alarms that vibrate") func liveActivityAlarms() {
++        let content = Alert.Content(title: "High", body: "Glucose 210", acknowledgeActionButtonLabel: "OK")
++        let sounds: [Alert.Sound?] = [.vibrate, .sound(name: "alarm.caf"), nil]
++        let alerts = sounds.enumerated().map { index, sound in
++            Alert(
++                identifier: Alert.Identifier(managerIdentifier: "Trio", alertIdentifier: "\(index)"),
++                foregroundContent: content,
++                backgroundContent: content,
++                trigger: .immediate,
++                sound: sound
++            )
++        }
++        #expect(
++            TrioModalAlertScheduler.vibratingAlarms(in: alerts)
++                == [VibratingAlarm(id: "Trio.0", title: "High", body: "Glucose 210")]
++        )
++    }
++
++    @Test("In CarPlay a Vibrate Only alarm has its own tone, and other alarms are unchanged") func carSound() {
++        let content = Alert.Content(title: "High", body: "Glucose 210", acknowledgeActionButtonLabel: "OK")
++        func issued(_ alarm: GlucoseAlert) -> Alert {
++            Alert(
++                identifier: Alert.Identifier(managerIdentifier: "Trio", alertIdentifier: "a"),
++                foregroundContent: content,
++                backgroundContent: content,
++                trigger: .immediate,
++                interruptionLevel: .critical,
++                sound: alarm.alertSound,
++                metadata: CarSound.metadata(for: alarm)
++            )
++        }
++        var alarm = GlucoseAlert(type: .high)
++        alarm.playsSound = true
++        #expect(CarSound.sounding(issued(alarm)) == nil)
++
++        alarm.playsSound = false
++        alarm.vibrates = false
++        #expect(CarSound.sounding(issued(alarm)) == nil)
++
++        alarm.vibrates = true
++        let sounding = CarSound.sounding(issued(alarm))
++        #expect(sounding?.sound == .sound(name: alarm.soundFilename))
++        #expect(sounding?.interruptionLevel == .critical)
++    }
++
++    @Test("The copy for the watch carries the alarm's details") func watchMessage() throws {
++        let date = Date(timeIntervalSince1970: 1000)
++        let message = WatchAlarmRelay.message(for: VibratingAlarm(id: "a", title: "High", body: "210"), at: date)
++        let alarm = try #require(message[WatchMessageKeys.phoneAlarm] as? [String: Any])
++        #expect(alarm[WatchMessageKeys.phoneAlarmID] as? String == "a")
++        #expect(alarm[WatchMessageKeys.phoneAlarmTitle] as? String == "High")
++        #expect(alarm[WatchMessageKeys.phoneAlarmBody] as? String == "210")
++        #expect(alarm[WatchMessageKeys.date] as? TimeInterval == 1000)
++    }
++
++    @Test("The silent sound for Live Activity alerts is in the app") func bundledSilence() {
++        let name = SilentAlarmSound.bundledFileName as NSString
++        #expect(Bundle.main.url(forResource: name.deletingPathExtension, withExtension: name.pathExtension) != nil)
++    }
++
++    @Test("The silent sound is a playable one-second file") func silentSound() throws {
++        let player = try AVAudioPlayer(data: SilentAlarmSound.wav())
++        #expect(abs(player.duration - 1) < 0.01)
++    }
++}

@@ -1,0 +1,654 @@
+diff --git a/Trio/Sources/Modules/AlarmSilence/AlarmSilenceView.swift b/Trio/Sources/Modules/AlarmSilence/AlarmSilenceView.swift
+new file mode 100644
+index 000000000..bd87c7b2b
+--- /dev/null
++++ b/Trio/Sources/Modules/AlarmSilence/AlarmSilenceView.swift
+@@ -0,0 +1,59 @@
++import SwiftUI
++
++/// Settings page for how long a dismissed alarm stays silent, and whether it
++/// still vibrates in the meantime. Covers every alarm. See `AlarmSilence`.
++struct AlarmSilenceView: View {
++    @AppStorage(AlarmSilence.urgentLowKey) private var urgentLowMinutes = AlarmSilence.defaultMinutes
++    @AppStorage(AlarmSilence.otherAlarmsKey) private var otherAlarmsMinutes = AlarmSilence.defaultMinutes
++    @AppStorage(AlarmSilence.urgentLowVibratesKey) private var urgentLowVibrates = false
++    @AppStorage(AlarmSilence.otherAlarmsVibrateKey) private var otherAlarmsVibrate = false
++
++    @Environment(\.colorScheme) private var colorScheme
++    @Environment(AppState.self) private var appState
++
++    var body: some View {
++        List {
++            Section(
++                header: Text("Urgent Low Glucose"),
++                footer: Text("How long Urgent Low stays silent after you dismiss it, up to 15 minutes.")
++            ) {
++                rows(minutes: $urgentLowMinutes, options: AlarmSilence.urgentLowOptions, vibrates: $urgentLowVibrates)
++            }
++            .listRowBackground(Color.chart)
++
++            Section(
++                header: Text("All Other Alarms"),
++                footer: Text(
++                    "Applies to every other glucose alarm and to device alarms, such as pump and sensor. Critical device alarms are never silenced this way.\n\nA dismissed glucose alarm stays silent for this long even if your glucose recovers and then goes out of range again. With None, it returns at the next reading if you are still out of range."
++                )
++            ) {
++                rows(minutes: $otherAlarmsMinutes, options: AlarmSilence.otherAlarmsOptions, vibrates: $otherAlarmsVibrate)
++            }
++            .listRowBackground(Color.chart)
++
++            Section {} footer: {
++                Text(
++                    "Vibrate While Silenced keeps showing the notification, with vibration instead of sound. Glucose alarms repeat it at each reading that is still out of range.\n\nSnooze All Alarms is separate and still silences alarms completely."
++                )
++            }
++        }
++        .scrollContentBackground(.hidden)
++        .background(appState.trioBackgroundColor(for: colorScheme))
++        .navigationTitle("Silence After Dismissing")
++        .navigationBarTitleDisplayMode(.inline)
++    }
++
++    @ViewBuilder private func rows(minutes: Binding<Int>, options: [Int], vibrates: Binding<Bool>) -> some View {
++        // A saved value that is no longer offered counts as the default, as in `AlarmSilence`.
++        let selected = options.contains(minutes.wrappedValue) ? minutes.wrappedValue : AlarmSilence.defaultMinutes
++        Picker("Silence For", selection: Binding(get: { selected }, set: { minutes.wrappedValue = $0 })) {
++            ForEach(options, id: \.self) { option in
++                Text(AlarmSilence.label(minutes: option)).tag(option)
++            }
++        }
++        .pickerStyle(.menu)
++
++        Toggle("Vibrate While Silenced", isOn: vibrates)
++            .disabled(selected == AlarmSilence.none)
++    }
++}
+diff --git a/Trio/Sources/Modules/Settings/SettingItems.swift b/Trio/Sources/Modules/Settings/SettingItems.swift
+index 2f1c55049..a4b08c043 100644
+--- a/Trio/Sources/Modules/Settings/SettingItems.swift
++++ b/Trio/Sources/Modules/Settings/SettingItems.swift
+@@ -393,2 +393,8 @@ enum SettingItems {
+         ),
++        SettingItem(
++            title: "Silence After Dismissing",
++            view: .alarmSilence,
++            searchContents: ["Silence For", "Vibrate While Silenced", "Snooze Length"],
++            path: ["Notifications", "Silence After Dismissing"]
++        ),
+         SettingItem(
+diff --git a/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift b/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift
+index 5f94432f7..fb2138b59 100644
+--- a/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift
++++ b/Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift
+@@ -74,2 +74,5 @@ struct NotificationsView: BaseView {
+                         .navigationLink(to: .alarmWindows, from: self)
++
++                    Text("Silence After Dismissing")
++                        .navigationLink(to: .alarmSilence, from: self)
+                 }
+diff --git a/Trio/Sources/Router/Screen.swift b/Trio/Sources/Router/Screen.swift
+index d259fa09f..ab340dfe0 100644
+--- a/Trio/Sources/Router/Screen.swift
++++ b/Trio/Sources/Router/Screen.swift
+@@ -27,2 +27,3 @@ enum Screen: Identifiable, Hashable {
+     case alarmWindows
++    case alarmSilence
+     case mealSettings
+@@ -131,2 +132,4 @@ extension Screen {
+             AlarmWindows.RootView(resolver: resolver)
++        case .alarmSilence:
++            AlarmSilenceView()
+         case .mealSettings:
+diff --git a/Trio/Sources/Services/Alerts/AlarmSilence.swift b/Trio/Sources/Services/Alerts/AlarmSilence.swift
+new file mode 100644
+index 000000000..768ed1e32
+--- /dev/null
++++ b/Trio/Sources/Services/Alerts/AlarmSilence.swift
+@@ -0,0 +1,157 @@
++import Foundation
++import LoopKit
++
++/// How long an alarm stays silent after the user dismisses it with a swipe, a
++/// tap, OK or Stop, and whether it still vibrates in the meantime. Urgent Low
++/// has its own settings; every other alarm shares one set.
++///
++/// A snooze the user picks by length (1 hr, 3 hrs, ...) keeps that length, and
++/// alarms that a dismissal doesn't silence at all, such as critical pump
++/// alarms, are unaffected (see `BaseTrioAlertManager.dismissalSnoozeScope`).
++///
++/// Vibrating while silenced uses the `.vibrate` alert sound, which needs
++/// vibration_alarms.patch to be felt.
++enum AlarmSilence {
++    static let urgentLowKey = "trio.alarmSilence.urgentLowMinutes"
++    static let otherAlarmsKey = "trio.alarmSilence.otherAlarmsMinutes"
++    static let urgentLowVibratesKey = "trio.alarmSilence.urgentLowVibrates"
++    static let otherAlarmsVibrateKey = "trio.alarmSilence.otherAlarmsVibrate"
++
++    /// Trio's original fixed length.
++    static let defaultMinutes = Int(BaseTrioAlertManager.quickSnooze / 60)
++
++    /// No silence: the alarm returns the next time Trio checks, if it still applies.
++    static let none = 0
++
++    /// Urgent Low is the safety floor, so it can't be silenced for long.
++    static let urgentLowOptions = [none, 5, 10, 15]
++    static let otherAlarmsOptions = [none, 5, 10, 15, 20, 30, 45, 60, 90, 120]
++
++    static func duration(for identifier: Alert.Identifier, defaults: UserDefaults = .standard) -> TimeInterval {
++        TimeInterval(minutes(for: identifier, defaults: defaults) * 60)
++    }
++
++    static func minutes(for identifier: Alert.Identifier, defaults: UserDefaults = .standard) -> Int {
++        // Dismissing a reminder only clears it.
++        if isReminder(identifier) { return none }
++        let isUrgentLow = GlucoseAlertType(slug: identifier.alertIdentifier) == .urgentLow
++        // Not `integer(forKey:)`: that returns 0 for "never set", which would read as `none`.
++        let stored = defaults.object(forKey: isUrgentLow ? urgentLowKey : otherAlarmsKey) as? Int
++        let options = isUrgentLow ? urgentLowOptions : otherAlarmsOptions
++        guard let stored, options.contains(stored) else { return defaultMinutes }
++        return stored
++    }
++
++    /// "None", "15 min", "1 hr", "1 hr 30 min"
++    static func label(minutes: Int) -> String {
++        if minutes == none { return String(localized: "None", comment: "Alarm silence length: not silenced") }
++        let hours = minutes / 60
++        let rest = minutes % 60
++        let hourText = String(format: String(localized: "%d hr", comment: "Alarm silence length in hours"), hours)
++        let minuteText = String(format: String(localized: "%d min", comment: "Alarm silence length in minutes"), rest)
++        if hours == 0 { return minuteText }
++        return rest == 0 ? hourText : "\(hourText) \(minuteText)"
++    }
++
++    // MARK: - Vibrating while silenced
++
++    /// Starts identifiers of vibrating reminders. It keeps `GlucoseAlertType(slug:)`
++    /// from matching, so dismissing a reminder never extends the silence.
++    static let reminderPrefix = "silenced."
++
++    /// Shortest time between two reminders. Matches how often Trio accepts a
++    /// reading, so there is one per reading.
++    static let reminderInterval: TimeInterval = 3.5 * 60
++
++    /// Set while `GlucoseAlertCoordinator` issues a reminder; `reminder(from:)` applies it.
++    @TaskLocal static var reminderAlertIdentifier: String?
++
++    static func vibratesWhileSilenced(_ type: GlucoseAlertType, defaults: UserDefaults = .standard) -> Bool {
++        defaults.bool(forKey: type == .urgentLow ? urgentLowVibratesKey : otherAlarmsVibrateKey)
++    }
++
++    /// Remembers a silence that came from dismissing the alarm. Only those vibrate:
++    /// the Snooze screen and a length picked on a notification stamp another date,
++    /// which no longer matches, so they stay completely quiet.
++    static func recordSilence(of name: String, until: Date, defaults: UserDefaults = .standard) {
++        defaults.set(until, forKey: silencedUntilKey(name))
++    }
++
++    private static func silencedUntilKey(_ name: String) -> String { "trio.alarmSilence.until.\(name)" }
++
++    private static func isFromDismissal(
++        _ name: String,
++        until: Date?,
++        at date: Date,
++        defaults: UserDefaults
++    ) -> Bool {
++        guard let until, until > date,
++              let recorded = defaults.object(forKey: silencedUntilKey(name)) as? Date
++        else { return false }
++        return abs(recorded.timeIntervalSince(until)) < 1
++    }
++
++    static func shouldVibrate(_ alarm: GlucoseAlert, at date: Date, defaults: UserDefaults = .standard) -> Bool {
++        vibratesWhileSilenced(alarm.type, defaults: defaults)
++            && isFromDismissal(alarm.type.rawValue, until: alarm.snoozedUntil, at: date, defaults: defaults)
++    }
++
++    /// Same for a tier of pump and sensor alarms, given when its silence ends.
++    static func shouldVibrate(
++        _ tier: DeviceAlertSeverity,
++        silencedUntil: Date?,
++        at date: Date,
++        defaults: UserDefaults = .standard
++    ) -> Bool {
++        defaults.bool(forKey: otherAlarmsVibrateKey)
++            && isFromDismissal(tier.rawValue, until: silencedUntil, at: date, defaults: defaults)
++    }
++
++    static func isReminder(_ identifier: Alert.Identifier) -> Bool {
++        identifier.alertIdentifier.hasPrefix(reminderPrefix)
++    }
++
++    /// The alert as given, or as a vibrating reminder when one is being issued.
++    static func reminder(from alert: Alert) -> Alert {
++        guard let reminderAlertIdentifier else { return alert }
++        return vibrateOnly(alert, alertIdentifier: reminderAlertIdentifier)
++    }
++
++    /// The same alert, vibrating instead of sounding. One set to no sound stays without.
++    static func vibrateOnly(_ alert: Alert, alertIdentifier: String? = nil) -> Alert {
++        func silenced(_ content: Alert.Content) -> Alert.Content {
++            Alert.Content(
++                title: String(
++                    format: String(localized: "%@ (Silenced)", comment: "Title of an alarm that only vibrates while silenced"),
++                    content.title
++                ),
++                body: content.body,
++                actions: content.actions
++            )
++        }
++        return Alert(
++            identifier: Alert.Identifier(
++                managerIdentifier: alert.identifier.managerIdentifier,
++                alertIdentifier: alertIdentifier ?? alert.identifier.alertIdentifier
++            ),
++            foregroundContent: alert.foregroundContent.map(silenced),
++            backgroundContent: silenced(alert.backgroundContent),
++            trigger: alert.trigger,
++            interruptionLevel: alert.interruptionLevel,
++            // No metadata: it can hold the tone for a car (vibration_alarms.patch), and a
++            // silenced alarm stays quiet there too.
++            sound: alert.sound == nil ? nil : .vibrate
++        )
++    }
++}
++
++extension GlucoseAlert {
++    /// Whether the alarm's day or night window includes `date`.
++    func isInWindow(at date: Date, configuration: GlucoseAlertConfiguration) -> Bool {
++        switch activeOption {
++        case .always: return true
++        case .day: return !configuration.isNight(at: date)
++        case .night: return configuration.isNight(at: date)
++        }
++    }
++}
+diff --git a/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift b/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
+index 43ae4974a..fb0e8d230 100644
+--- a/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
++++ b/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
+@@ -39,2 +39,3 @@ enum AlertColdStartReplay {
+     ) -> Decision {
++        if entry.alertIdentifier.hasPrefix(AlarmSilence.reminderPrefix) { return .acknowledgeSilently }
+         if GlucoseAlertType(slug: entry.alertIdentifier) != nil { return .acknowledgeSilently }
+diff --git a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
+index 53b34822f..e0639b5d9 100644
+--- a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
++++ b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
+@@ -32,2 +32,4 @@ final class GlucoseAlertCoordinator: Injectable {
+     private var firingAlertIDs: Set<UUID> = []
++    /// Vibrating reminders of silenced alarms, by alarm. Evaluation queue only.
++    private var silencedReminders: [UUID: (identifier: Alert.Identifier, date: Date)] = [:]
+     private var subscriptions = Set<AnyCancellable>()
+@@ -255,2 +257,17 @@ final class GlucoseAlertCoordinator: Injectable {
+             }
++            vibrateIfSilenced(
++                alarm,
++                valueMgDL: latestValue,
++                breached: alarm.type.isRateDriven
++                    ? Self.rateBreached(
++                        type: alarm.type,
++                        rateMgDLPer5Minutes: rateMgDLPer5Minutes,
++                        thresholdMgDLPer5Minutes: alarm.thresholdMgDL,
++                        latestMgDL: latestValue,
++                        glucoseLimitMgDL: alarm.glucoseLimitMgDL
++                    )
++                    : Self.breached(type: alarm.type, latestMgDL: latestValue, thresholdMgDL: alarm.thresholdMgDL),
++                now: now,
++                configuration: configuration
++            )
+             evaluateReadingBased(
+@@ -351,2 +368,11 @@ final class GlucoseAlertCoordinator: Injectable {
+             }
++            if let predicted = ForecastedGlucoseEvaluator.evaluate(determination: determination)?.predictedGlucose {
++                vibrateIfSilenced(
++                    alarm,
++                    valueMgDL: predicted,
++                    breached: predicted <= alarm.thresholdMgDL,
++                    now: now,
++                    configuration: configuration
++                )
++            }
+             evaluateForecastBased(alarm, determination: determination, now: now, configuration: configuration)
+@@ -389,2 +415,11 @@ final class GlucoseAlertCoordinator: Injectable {
+         let carbsReq: Decimal? = determination.carbsReq
++        for alarm in snapshot where alarm.type == .carbsRequired {
++            vibrateIfSilenced(
++                alarm,
++                valueMgDL: carbsReq ?? 0,
++                breached: carbsReq.map { $0 >= alarm.thresholdMgDL } ?? false,
++                now: now,
++                configuration: configuration
++            )
++        }
+ 
+@@ -440,2 +475,45 @@ final class GlucoseAlertCoordinator: Injectable {
+ 
++    /// While an alarm is silenced and set to keep vibrating, posts a vibrating
++    /// reminder at each reading that still breaches. It never counts as firing,
++    /// so the real alarm sounds as usual once the silence ends.
++    private func vibrateIfSilenced(
++        _ alarm: GlucoseAlert,
++        valueMgDL: Decimal,
++        breached: Bool,
++        now: Date,
++        configuration: GlucoseAlertConfiguration
++    ) {
++        dispatchPrecondition(condition: .onQueue(evaluationQueue))
++        let previous = silencedReminders[alarm.id]
++        // One reminder is enough when Urgent Low already gives one for the same low.
++        let isCovered = [.low, .fallingFast, .forecastedLow].contains(alarm.type) && silencedReminders.values.contains {
++            $0.identifier.alertIdentifier.hasPrefix("\(AlarmSilence.reminderPrefix)\(GlucoseAlertType.urgentLow.rawValue).")
++        }
++        guard breached, !isCovered, alarm.shouldEvaluate, AlarmSilence.shouldVibrate(alarm, at: now),
++              alarm.isInWindow(at: now, configuration: configuration)
++        else {
++            if let previous {
++                silencedReminders[alarm.id] = nil
++                trioAlertManager.retractAlert(identifier: previous.identifier)
++            }
++            return
++        }
++        if let previous {
++            guard now.timeIntervalSince(previous.date) >= AlarmSilence.reminderInterval else { return }
++            trioAlertManager.retractAlert(identifier: previous.identifier)
++        }
++        retractIfFiring(alarm)
++
++        let original = alertID(for: alarm)
++        let identifier = Alert.Identifier(
++            managerIdentifier: original.managerIdentifier,
++            alertIdentifier: "\(AlarmSilence.reminderPrefix)\(alarm.type.rawValue).\(UUID().uuidString)"
++        )
++        silencedReminders[alarm.id] = (identifier, now)
++        AlarmSilence.$reminderAlertIdentifier.withValue(identifier.alertIdentifier) {
++            fireIfNeeded(alarm, valueMgDL: valueMgDL)
++        }
++        firingAlertIDs.remove(alarm.id)
++    }
++
+     private func retractReadingDrivenFiringAlarms() {
+diff --git a/Trio/Sources/Services/Alerts/TrioAlertManager.swift b/Trio/Sources/Services/Alerts/TrioAlertManager.swift
+index 79039d34a..0dc643aa0 100644
+--- a/Trio/Sources/Services/Alerts/TrioAlertManager.swift
++++ b/Trio/Sources/Services/Alerts/TrioAlertManager.swift
+@@ -129,3 +129,3 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+             CriticalAlertAcknowledgementBridge.shared.setHandler { identifier in
+-                self?.requestSnooze(identifier: identifier, duration: BaseTrioAlertManager.quickSnooze)
++                self?.requestSnooze(identifier: identifier, duration: AlarmSilence.duration(for: identifier))
+             }
+@@ -179,4 +179,4 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+                             // same gesture as swiping it away, so treat it as a
+-                            // dismissal: ack (history + device) + 15-min snooze.
+-                            self.requestSnooze(identifier: identifier, duration: Self.quickSnooze)
++                            // dismissal: ack (history + device) + the usual snooze.
++                            self.requestSnooze(identifier: identifier, duration: AlarmSilence.duration(for: identifier))
+                             self.modalScheduler.unschedule(identifier: identifier)
+@@ -230,2 +230,3 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+     func issueAlert(_ alert: Alert) {
++        let alert = AlarmSilence.reminder(from: alert)
+         info(.alerts, "Alert \(alert.identifier.value) issued, level \(alert.interruptionLevel)")
+@@ -253,3 +254,5 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+             // Per-tier snooze. Critical tier ignores snooze.
+-            if tier != .critical, DeviceAlertsStore.shared.isTierSnoozed(tier, at: fireDate) {
++            let isSilenced = tier != .critical && DeviceAlertsStore.shared.isTierSnoozed(tier, at: fireDate)
++            let silencedUntil = DeviceAlertsStore.shared.tierSnoozes[tier.rawValue]
++            if isSilenced, !AlarmSilence.shouldVibrate(tier, silencedUntil: silencedUntil, at: fireDate) {
+                 debug(.alerts, "Alert \(alert.identifier.value) dropped, tier \(tier) snoozed")
+@@ -263,3 +266,4 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+             }
+-            effective = Self.applyDeviceSeverityConfig(config, entry: entry, to: alert)
++            let configured = Self.applyDeviceSeverityConfig(config, entry: entry, to: alert)
++            effective = isSilenced ? AlarmSilence.vibrateOnly(configured) : configured
+         } else {
+@@ -409,3 +413,3 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+ 
+-    /// What a dismissal buys when the user didn't name a duration.
++    /// Default for what a dismissal buys when the user didn't name a duration. See `AlarmSilence`.
+     static let quickSnooze: TimeInterval = NotificationResponseAction.snooze15.duration
+@@ -428,3 +432,3 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+         // Clearing an alert is always a snooze, never a permanent dismissal:
+-        // the chosen duration if the user picked one, the quick 15 minutes for
++        // the chosen duration if the user picked one, the user's setting for
+         // a swipe, a tap or the OK button. The in-app banner already works
+@@ -435,3 +439,4 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
+         // still see the user's response.
+-        let duration = Self.snoozeDuration(forActionIdentifier: response.actionIdentifier)
++        let duration = NotificationResponseAction(rawValue: response.actionIdentifier)?.duration
++            ?? AlarmSilence.duration(for: identifier)
+         modalScheduler.snooze(identifier: identifier, duration: duration)
+@@ -599,2 +604,3 @@ extension BaseTrioAlertManager: TrioModalAlertResponder, TrioUserNotificationAle
+     func requestSnooze(identifier: Alert.Identifier, duration: TimeInterval) {
++        let isDismissal = duration == AlarmSilence.duration(for: identifier)
+         // Dismissal is the user's response — full ack (history + device) first.
+@@ -610,2 +616,3 @@ extension BaseTrioAlertManager: TrioModalAlertResponder, TrioUserNotificationAle
+             // dismisses together rather than one card at a time.
++            if isDismissal { AlarmSilence.recordSilence(of: glucoseType.rawValue, until: untilDate) }
+             broadcaster.notify(GlucoseSnoozeObserver.self, on: .main) { (observer: GlucoseSnoozeObserver) in
+@@ -618,2 +625,8 @@ extension BaseTrioAlertManager: TrioModalAlertResponder, TrioUserNotificationAle
+             // stacked siblings dismiss together.
++            if isDismissal {
++                // Dismissing one that only vibrated must not extend the silence.
++                let silencedUntil = DeviceAlertsStore.shared.tierSnoozes[tier.rawValue]
++                guard !AlarmSilence.shouldVibrate(tier, silencedUntil: silencedUntil, at: Date()) else { return }
++                AlarmSilence.recordSilence(of: tier.rawValue, until: untilDate)
++            }
+             DeviceAlertsStore.shared.snoozeTier(tier, until: untilDate)
+diff --git a/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift b/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
+index eb45c4894..5725740a6 100644
+--- a/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
++++ b/Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift
+@@ -78,5 +78,5 @@ final class TrioModalAlertScheduler: ObservableObject {
+     /// bucket.
+-    func snoozeAll(duration: TimeInterval) {
++    func snoozeAll() {
+         guard Thread.isMainThread else {
+-            DispatchQueue.main.async { [weak self] in self?.snoozeAll(duration: duration) }
++            DispatchQueue.main.async { [weak self] in self?.snoozeAll() }
+             return
+@@ -85,3 +85,3 @@ final class TrioModalAlertScheduler: ObservableObject {
+         for identifier in identifiers {
+-            responder?.requestSnooze(identifier: identifier, duration: duration)
++            responder?.requestSnooze(identifier: identifier, duration: AlarmSilence.duration(for: identifier))
+         }
+@@ -193,3 +193,3 @@ struct TrioAlertBanner: View {
+     /// Single-tap action — `nil` means tap behaves like swipe-up (fires the
+-    /// 15-min snooze). The collapsed stack overrides this with "expand",
++    /// usual snooze). The collapsed stack overrides this with "expand",
+     /// since tapping a stacked card should reveal the rest of the deck
+@@ -204,6 +204,7 @@ struct TrioAlertBanner: View {
+ 
+-    private static let quickSnooze: TimeInterval = BaseTrioAlertManager.quickSnooze
++    /// The user's setting for this alarm.
++    private var quickSnooze: TimeInterval { AlarmSilence.duration(for: alert.identifier) }
+ 
+     /// Critical alerts and urgent-low glucose alarms are limited to the
+-    /// 15-minute quick snooze — the safety floor. Other alerts get the full
++    /// quick snooze — the safety floor. Other alerts get the full
+     /// 15m / 1h / 3h / 6h menu.
+@@ -211,2 +212,3 @@ struct TrioAlertBanner: View {
+         if alert.interruptionLevel == .critical { return true }
++        if AlarmSilence.isReminder(alert.identifier) { return true }
+         if GlucoseAlertType(slug: alert.identifier.alertIdentifier) == .urgentLow { return true }
+@@ -262,7 +264,11 @@ struct TrioAlertBanner: View {
+             Menu {
+-                ForEach(snoozeOptions, id: \.self) { action in
+-                    Button {
+-                        onSnooze(action.duration)
+-                    } label: {
+-                        Label(action.localizedTitle, systemImage: "moon.zzz")
++                if isQuickSnoozeOnly {
++                    quickSnoozeButton
++                } else {
++                    ForEach(NotificationResponseAction.allCases, id: \.self) { action in
++                        Button {
++                            onSnooze(action.duration)
++                        } label: {
++                            Label(action.localizedTitle, systemImage: "moon.zzz")
++                        }
+                     }
+@@ -286,3 +292,3 @@ struct TrioAlertBanner: View {
+             // Swipe-up — iOS-banner gesture; tracks the drag visually then
+-            // commits a 15-minute snooze past −50pt. Springs back otherwise.
++            // commits the quick snooze past −50pt. Springs back otherwise.
+             DragGesture(minimumDistance: 8)
+@@ -294,3 +300,3 @@ struct TrioAlertBanner: View {
+                     if value.translation.height < -50 {
+-                        onSnooze(Self.quickSnooze)
++                        onSnooze(quickSnooze)
+                     } else {
+@@ -303,3 +309,3 @@ struct TrioAlertBanner: View {
+         .onTapGesture {
+-            if let onTap { onTap() } else { onSnooze(Self.quickSnooze) }
++            if let onTap { onTap() } else { onSnooze(quickSnooze) }
+         }
+@@ -309,10 +315,6 @@ struct TrioAlertBanner: View {
+                 // no other options.
+-                Button {
+-                    onSnooze(Self.quickSnooze)
+-                } label: {
+-                    Label(String(localized: "Snooze (15 min)"), systemImage: "moon.zzz")
+-                }
++                quickSnoozeButton
+             } else {
+                 Section(String(localized: "Snooze")) {
+-                    ForEach(snoozeOptions, id: \.self) { action in
++                    ForEach(NotificationResponseAction.allCases, id: \.self) { action in
+                         Button {
+@@ -328,4 +330,19 @@ struct TrioAlertBanner: View {
+ 
+-    private var snoozeOptions: [NotificationResponseAction] {
+-        isQuickSnoozeOnly ? [.snooze15] : NotificationResponseAction.allCases
++    private var quickSnoozeButton: some View {
++        let minutes = AlarmSilence.minutes(for: alert.identifier)
++        return Button {
++            onSnooze(quickSnooze)
++        } label: {
++            if minutes == AlarmSilence.none {
++                Label(String(localized: "Dismiss"), systemImage: "xmark")
++            } else {
++                Label(
++                    String(
++                        format: String(localized: "Snooze (%@)", comment: "Snooze button; %@ is a length such as 15 min"),
++                        AlarmSilence.label(minutes: minutes)
++                    ),
++                    systemImage: "moon.zzz"
++                )
++            }
++        }
+     }
+@@ -397,6 +414,6 @@ struct TrioAlertModifier: ViewModifier {
+             Button {
+-                scheduler.snoozeAll(duration: BaseTrioAlertManager.quickSnooze)
++                scheduler.snoozeAll()
+             } label: {
+                 HStack(spacing: 4) {
+-                    Text(String(localized: "Snooze all (15 min)"))
++                    Text(String(localized: "Snooze all"))
+                         .font(.footnote.weight(.semibold))
+diff --git a/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift b/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
+index a2352f0ba..7adee06a4 100644
+--- a/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
++++ b/Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift
+@@ -51,2 +51,4 @@ final class TrioUserNotificationAlertScheduler {
+         content.categoryIdentifier = NotificationCategoryIdentifier.trioAlert.rawValue
++        // A reminder of a silenced alarm has nothing left to snooze.
++        if AlarmSilence.isReminder(alert.identifier) { content.categoryIdentifier = "" }
+ 
+diff --git a/TrioTests/AlarmSilenceTests.swift b/TrioTests/AlarmSilenceTests.swift
+new file mode 100644
+index 000000000..e70138634
+--- /dev/null
++++ b/TrioTests/AlarmSilenceTests.swift
+@@ -0,0 +1,92 @@
++import Foundation
++import LoopKit
++import Testing
++
++@testable import Trio
++
++@Suite("Trio Alerts: silence after dismissing") struct AlarmSilenceTests {
++    private let defaults = UserDefaults(suiteName: "AlarmSilenceTests.\(UUID().uuidString)")!
++
++    private func glucose(_ type: GlucoseAlertType) -> Alert.Identifier {
++        Alert.Identifier(managerIdentifier: "Trio", alertIdentifier: "glucose.\(type.rawValue).\(UUID().uuidString)")
++    }
++
++    private let pump = Alert.Identifier(managerIdentifier: "Omni", alertIdentifier: "lowReservoir")
++
++    @Test("Every alarm keeps the original 15 minutes until changed") func defaultsUnchanged() {
++        for type in GlucoseAlertType.allCases {
++            #expect(AlarmSilence.duration(for: glucose(type), defaults: defaults) == 15 * 60)
++        }
++        #expect(AlarmSilence.duration(for: pump, defaults: defaults) == 15 * 60)
++    }
++
++    @Test("Urgent Low and the other alarms don't affect each other") func separateSettings() {
++        defaults.set(5, forKey: AlarmSilence.urgentLowKey)
++        defaults.set(60, forKey: AlarmSilence.otherAlarmsKey)
++        for type in GlucoseAlertType.allCases {
++            #expect(AlarmSilence.minutes(for: glucose(type), defaults: defaults) == (type == .urgentLow ? 5 : 60))
++        }
++        #expect(AlarmSilence.minutes(for: pump, defaults: defaults) == 60)
++    }
++
++    @Test("None means no silence, and is not mistaken for never set") func noSilence() {
++        defaults.set(AlarmSilence.none, forKey: AlarmSilence.urgentLowKey)
++        #expect(AlarmSilence.duration(for: glucose(.urgentLow), defaults: defaults) == 0)
++        #expect(AlarmSilence.duration(for: glucose(.low), defaults: defaults) == 15 * 60)
++    }
++
++    @Test("Urgent Low can't be silenced past its limit") func urgentLowLimit() {
++        #expect(AlarmSilence.urgentLowOptions.max() == 15)
++        defaults.set(120, forKey: AlarmSilence.urgentLowKey)
++        #expect(AlarmSilence.minutes(for: glucose(.urgentLow), defaults: defaults) == 15)
++    }
++
++    @Test("Vibrates only when chosen, and only for a silence that came from the alarm") func vibratesWhileSilenced() {
++        let now = Date()
++        let later = now.addingTimeInterval(600)
++        var low = GlucoseAlert(type: .low)
++        low.snoozedUntil = later
++        AlarmSilence.recordSilence(of: GlucoseAlertType.low.rawValue, until: later, defaults: defaults)
++        #expect(!AlarmSilence.shouldVibrate(low, at: now, defaults: defaults))
++
++        defaults.set(true, forKey: AlarmSilence.otherAlarmsVibrateKey)
++        #expect(AlarmSilence.shouldVibrate(low, at: now, defaults: defaults))
++        #expect(!AlarmSilence.shouldVibrate(low, at: later, defaults: defaults))
++        #expect(!AlarmSilence.vibratesWhileSilenced(.urgentLow, defaults: defaults))
++
++        // The Snooze screen stamps its own date, and stays completely quiet.
++        low.snoozedUntil = now.addingTimeInterval(3600)
++        #expect(!AlarmSilence.shouldVibrate(low, at: now, defaults: defaults))
++
++        let tier = DeviceAlertSeverity.timeSensitive
++        #expect(!AlarmSilence.shouldVibrate(tier, silencedUntil: later, at: now, defaults: defaults))
++        AlarmSilence.recordSilence(of: tier.rawValue, until: later, defaults: defaults)
++        #expect(AlarmSilence.shouldVibrate(tier, silencedUntil: later, at: now, defaults: defaults))
++        #expect(!AlarmSilence.shouldVibrate(tier, silencedUntil: nil, at: now, defaults: defaults))
++    }
++
++    @Test("A reminder vibrates, and dismissing it never extends the silence") func reminder() {
++        let content = Alert.Content(title: "Low", body: "65", acknowledgeActionButtonLabel: "OK")
++        let alert = Alert(
++            identifier: glucose(.low),
++            foregroundContent: content,
++            backgroundContent: content,
++            trigger: .immediate,
++            interruptionLevel: .timeSensitive,
++            sound: .sound(name: "tone.caf")
++        )
++        #expect(AlarmSilence.reminder(from: alert) == alert)
++
++        let identifier = AlarmSilence.reminderPrefix + "low.1"
++        let reminder = AlarmSilence.$reminderAlertIdentifier.withValue(identifier) { AlarmSilence.reminder(from: alert) }
++        #expect(reminder.sound == .vibrate)
++        #expect(reminder.interruptionLevel == alert.interruptionLevel)
++        #expect(BaseTrioAlertManager.dismissalSnoozeScope(for: reminder.identifier) == .acknowledgeOnly)
++        #expect(AlarmSilence.duration(for: reminder.identifier) == 0)
++    }
++
++    @Test("The default is one of the choices") func defaultIsOffered() {
++        #expect(AlarmSilence.urgentLowOptions.contains(AlarmSilence.defaultMinutes))
++        #expect(AlarmSilence.otherAlarmsOptions.contains(AlarmSilence.defaultMinutes))
++    }
++}

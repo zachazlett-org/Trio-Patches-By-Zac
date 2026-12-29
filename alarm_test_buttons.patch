@@ -1,0 +1,463 @@
+diff --git a/Trio/Sources/Modules/AlarmTest/AlarmTester.swift b/Trio/Sources/Modules/AlarmTest/AlarmTester.swift
+new file mode 100644
+index 0000000..785ad26
+--- /dev/null
++++ b/Trio/Sources/Modules/AlarmTest/AlarmTester.swift
+@@ -0,0 +1,187 @@
++import Combine
++import Foundation
++import LoopKit
++import UIKit
++
++/// Fires a test of a `GlucoseAlert` through the real alarm pipeline.
++///
++/// The alert is built by `GlucoseAlertCoordinator.makeAlert`, the same builder
++/// a real alarm uses, and issued with `TrioAlertManager.issueAlert`. Tone,
++/// Override Silence & Focus, AlarmKit, the audio fallback, the notification
++/// and the in-app banner are therefore the production code, not a copy.
++///
++/// Two things differ from a real alarm, on purpose:
++///   - The title starts with "TEST" so nobody treats it as a real low or high.
++///   - It has its own identifier. Dismissing a real glucose alarm snoozes that
++///     type for 15 minutes; dismissing a test must never silence a real one.
++@MainActor final class AlarmTester: ObservableObject {
++    enum Phase: Equatable {
++        case idle
++        case countdown(secondsLeft: Int)
++        case active
++    }
++
++    /// Shared so a countdown survives leaving the page, and only one test runs at a time.
++    static let shared = AlarmTester()
++
++    /// Time to lock the phone before a delayed test fires.
++    nonisolated static let delaySeconds = 10
++
++    /// Must not start with "glucose.", which is what routes a dismissal to the per-type snooze.
++    nonisolated static let identifierPrefix = "alarmTest."
++
++    @Published private(set) var phase: Phase = .idle
++
++    private var countdownTask: Task<Void, Never>?
++    private var activeIdentifier: Alert.Identifier?
++    private var activeObserver: AnyCancellable?
++
++    private var alertManager: TrioAlertManager? {
++        TrioApp.resolver.resolve(TrioAlertManager.self)
++    }
++
++    private init() {}
++
++    // MARK: - Actions
++
++    func testNow(_ alarm: GlucoseAlert) {
++        stop()
++        fire(alarm)
++    }
++
++    /// Waits `delaySeconds`, then fires, so the alarm can be tested on a locked phone.
++    func testAfterDelay(_ alarm: GlucoseAlert) {
++        stop()
++        phase = .countdown(secondsLeft: Self.delaySeconds)
++        countdownTask = Task { [weak self] in
++            let taskName = "Alarm test"
++            var backgroundTask = startBackgroundTask(withName: taskName)
++            defer { endBackgroundTaskSafely(&backgroundTask, taskName: taskName) }
++
++            for secondsLeft in stride(from: Self.delaySeconds, to: 0, by: -1) {
++                self?.phase = .countdown(secondsLeft: secondsLeft)
++                try? await Task.sleep(for: .seconds(1))
++                if Task.isCancelled { return }
++            }
++            self?.phase = .idle
++            self?.fire(alarm)
++            // Hold the background task while the sound starts.
++            try? await Task.sleep(for: .seconds(3))
++        }
++    }
++
++    /// Cancels a countdown and silences a test that is sounding.
++    func stop() {
++        countdownTask?.cancel()
++        countdownTask = nil
++        activeObserver = nil
++        if let identifier = activeIdentifier {
++            alertManager?.handleAcknowledgement(identifier: identifier)
++        }
++        activeIdentifier = nil
++        phase = .idle
++    }
++
++    private func fire(_ alarm: GlucoseAlert) {
++        guard let alertManager, blockReason(for: alarm) == nil else { return }
++        let units = TrioApp.resolver.resolve(SettingsManager.self)?.settings.units ?? .mgdL
++        let alert = Self.makeTestAlert(for: alarm, units: units)
++
++        activeIdentifier = alert.identifier
++        phase = .active
++        // The banner leaves the list however the test is dismissed.
++        activeObserver = alertManager.modalScheduler.$active
++            .map { alerts in alerts.contains { $0.identifier == alert.identifier } }
++            .removeDuplicates()
++            .drop(while: { !$0 })
++            .filter { !$0 }
++            .sink { [weak self] _ in
++                self?.activeIdentifier = nil
++                self?.phase = .idle
++            }
++        alertManager.issueAlert(alert)
++    }
++
++    // MARK: - Status
++
++    /// Why a test can't run right now, or nil if it can.
++    func blockReason(for alarm: GlucoseAlert) -> String? {
++        guard let alertManager else {
++            return String(localized: "Alarms are not available right now.")
++        }
++        // A test would take over the audio of a real alarm that is sounding.
++        let realCriticalActive = alertManager.modalScheduler.active.contains {
++            $0.interruptionLevel == .critical && !Self.isTest(alertIdentifier: $0.identifier.alertIdentifier)
++        }
++        if realCriticalActive {
++            return String(localized: "Dismiss the active alarm before testing.")
++        }
++        if !alarm.overridesSilenceAndDND, alertManager.muter.shouldMute(at: Date()) {
++            return String(localized: "Alarms are snoozed. End the snooze to test this alarm.")
++        }
++        return nil
++    }
++
++    /// Reasons the real alarm would stay silent right now even though its test
++    /// sounds. Uses the same checks as `GlucoseAlertCoordinator`.
++    func realAlarmWarnings(for alarm: GlucoseAlert) -> [String] {
++        let store = GlucoseAlertsStore.shared
++        let now = Date()
++        var warnings: [String] = []
++
++        if !alarm.shouldEvaluate {
++            warnings.append(String(localized: "This alarm is disabled."))
++        }
++        // An editor holds a copy that can predate a snooze, so read the stored alarm.
++        let stored = store.alerts.first { $0.id == alarm.id } ?? alarm
++        if GlucoseAlertCoordinator.isAlarmSnoozed(stored, at: now), let until = stored.snoozedUntil {
++            warnings.append(String(
++                format: String(localized: "This alarm is snoozed until %@."),
++                until.formatted(.timeOfDay)
++            ))
++        }
++        if !GlucoseAlertCoordinator.isActive(alarm, at: now, configuration: store.configuration) {
++            warnings.append(String(localized: "This alarm is outside its day or night window."))
++        }
++        let fetchGlucoseManager = TrioApp.resolver.resolve(FetchGlucoseManager.self)
++        if alarm.type.isReadingDriven,
++           !store.configuration.forceTrioAlertsWhenCGMProvidesOwn,
++           CGMManagerAlertOwnership.providesOwnGlucoseAlerts(
++               manager: fetchGlucoseManager?.cgmManager,
++               sourceType: fetchGlucoseManager?.cgmGlucoseSourceType ?? .none
++           )
++        {
++            warnings.append(String(localized: "Your CGM app handles this alarm, so Trio won't sound it."))
++        }
++        return warnings
++    }
++
++    // MARK: - Building the test alert
++
++    nonisolated static func isTest(alertIdentifier: String) -> Bool {
++        alertIdentifier.hasPrefix(identifierPrefix)
++    }
++
++    /// The real alert for `alarm` at a value that would trigger it, marked as
++    /// a test. A new identifier each time keeps the 5-minute repeat limit from
++    /// swallowing a second test.
++    nonisolated static func makeTestAlert(for alarm: GlucoseAlert, units: GlucoseUnits) -> Alert {
++        var testAlarm = alarm
++        testAlarm.name = String(
++            format: String(localized: "TEST: %@", comment: "Title of a test alarm, followed by the alarm's name"),
++            alarm.name.isEmpty ? alarm.type.displayName : alarm.name
++        )
++        return GlucoseAlertCoordinator.makeAlert(
++            for: testAlarm,
++            identifier: Alert.Identifier(
++                managerIdentifier: BaseTrioAlertManager.managerIdentifier,
++                alertIdentifier: identifierPrefix + UUID().uuidString
++            ),
++            // Rate alarms store a rate in `thresholdMgDL`, so show their glucose limit instead.
++            valueMgDL: alarm.type.isRateDriven
++                ? alarm.glucoseLimitMgDL ?? alarm.type.defaultGlucoseLimitMgDL ?? alarm.thresholdMgDL
++                : alarm.thresholdMgDL,
++            units: units
++        )
++    }
++}
+diff --git a/Trio/Sources/Modules/AlarmTest/View/AlarmTestSection.swift b/Trio/Sources/Modules/AlarmTest/View/AlarmTestSection.swift
+new file mode 100644
+index 0000000..6b00dd1
+--- /dev/null
++++ b/Trio/Sources/Modules/AlarmTest/View/AlarmTestSection.swift
+@@ -0,0 +1,119 @@
++import SwiftUI
++
++/// Drop-in test buttons for any `Form` or `List`:
++///
++///     AlarmTestSection(alarm: alarm)
++///
++/// Needs no other setup. All behavior lives in `AlarmTester`.
++struct AlarmTestSection: View {
++    private let alarm: GlucoseAlert
++
++    @ObservedObject private var tester = AlarmTester.shared
++    /// The test waiting for Start or Cancel in the pop-up.
++    @State private var pendingTest: PendingTest?
++
++    private enum PendingTest {
++        case now
++        case delayed
++    }
++
++    init(alarm: GlucoseAlert) {
++        self.alarm = alarm
++    }
++
++    var body: some View {
++        Section(
++            header: Text("Test Alarm"),
++            footer: footer
++        ) {
++            buttons
++                .buttonStyle(.bordered)
++                .buttonBorderShape(.roundedRectangle(radius: 12))
++                .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
++        }
++        .listRowBackground(Color.chart)
++    }
++
++    @ViewBuilder private var buttons: some View {
++        switch tester.phase {
++        case .idle:
++            HStack(spacing: 12) {
++                Button { pendingTest = .now } label: {
++                    buttonLabel("Test Now", systemImage: "bell.and.waves.left.and.right")
++                }
++                .alert("Test Your Focus Settings", isPresented: isPending(.now)) {
++                    Button("Cancel", role: .cancel) {}
++                    Button("Start") { tester.testNow(alarm) }
++                } message: {
++                    Text(
++                        "A Focus can silence alarms. Repeat this test with every Focus you use, such as Do Not Disturb, Sleep and Driving. Turn one on, then tap Start."
++                    )
++                }
++                Button { pendingTest = .delayed } label: {
++                    buttonLabel("Test in \(AlarmTester.delaySeconds) Sec", systemImage: "lock.iphone")
++                }
++                .alert("Test Your Focus Settings", isPresented: isPending(.delayed)) {
++                    Button("Cancel", role: .cancel) {}
++                    Button("Start") { tester.testAfterDelay(alarm) }
++                } message: {
++                    Text(
++                        "A Focus can silence alarms. Repeat this test with every Focus you use, such as Do Not Disturb, Sleep and Driving. Turn one on, tap Start, then lock your phone. The alarm fires after \(AlarmTester.delaySeconds) seconds."
++                    )
++                }
++            }
++            .tint(.accentColor)
++            .disabled(tester.blockReason(for: alarm) != nil)
++        case let .countdown(secondsLeft):
++            Button { tester.stop() } label: {
++                buttonLabel("Cancel Test (\(secondsLeft))", systemImage: "xmark.circle")
++            }
++            .tint(.orange)
++        case .active:
++            Button { tester.stop() } label: {
++                buttonLabel("Stop Test", systemImage: "stop.circle")
++            }
++            .tint(.red)
++        }
++    }
++
++    /// Icon above text, filling the width it is given, so side-by-side buttons match in size.
++    private func buttonLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
++        VStack(spacing: 6) {
++            Image(systemName: systemImage)
++                .font(.title2)
++                .frame(height: 28)
++            Text(title)
++                .font(.subheadline.weight(.semibold))
++                .monospacedDigit()
++                .lineLimit(1)
++                .minimumScaleFactor(0.7)
++        }
++        .frame(maxWidth: .infinity)
++        .padding(.vertical, 6)
++    }
++
++    private func isPending(_ test: PendingTest) -> Binding<Bool> {
++        Binding(
++            get: { pendingTest == test },
++            set: { if !$0 { pendingTest = nil } }
++        )
++    }
++
++    private var footer: some View {
++        VStack(alignment: .leading, spacing: 6) {
++            if let reason = tester.blockReason(for: alarm) {
++                Text(reason).foregroundStyle(.orange)
++            }
++            let warnings = tester.realAlarmWarnings(for: alarm)
++            if !warnings.isEmpty {
++                Text("The real alarm would not sound right now:").foregroundStyle(.orange)
++                ForEach(warnings, id: \.self) { warning in
++                    Text(verbatim: "• \(warning)").foregroundStyle(.orange)
++                }
++            }
++            Text(
++                "Uses the sound and settings shown here. For the delayed test, lock your phone before it fires. Dismissing a test does not snooze real alarms."
++            )
++        }
++    }
++}
+diff --git a/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift b/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
+index 79a3e18..43bf03a 100644
+--- a/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
++++ b/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
+@@ -68,2 +68,3 @@ struct GlucoseAlertEditorView: View {
+                 )
++                AlarmTestSection(alarm: working)
+ 
+diff --git a/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift b/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
+index 43ae497..5fcc795 100644
+--- a/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
++++ b/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
+@@ -40,2 +40,4 @@ enum AlertColdStartReplay {
+         if GlucoseAlertType(slug: entry.alertIdentifier) != nil { return .acknowledgeSilently }
++        // A leftover alarm test has nothing to tell the user after a relaunch.
++        if AlarmTester.isTest(alertIdentifier: entry.alertIdentifier) { return .acknowledgeSilently }
+ 
+diff --git a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
+index 53b3482..72231ea 100644
+--- a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
++++ b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
+@@ -281,4 +281,4 @@ final class GlucoseAlertCoordinator: Injectable {
+     ) {
+-        guard alarm.shouldEvaluate, !isAlarmSnoozed(alarm, at: now),
+-              isActive(alarm, at: now, configuration: configuration)
++        guard alarm.shouldEvaluate, !Self.isAlarmSnoozed(alarm, at: now),
++              Self.isActive(alarm, at: now, configuration: configuration)
+         else {
+@@ -361,4 +361,4 @@ final class GlucoseAlertCoordinator: Injectable {
+     ) {
+-        guard alarm.shouldEvaluate, !isAlarmSnoozed(alarm, at: now),
+-              isActive(alarm, at: now, configuration: configuration),
++        guard alarm.shouldEvaluate, !Self.isAlarmSnoozed(alarm, at: now),
++              Self.isActive(alarm, at: now, configuration: configuration),
+               let result = ForecastedGlucoseEvaluator.evaluate(determination: determination)
+@@ -391,4 +391,4 @@ final class GlucoseAlertCoordinator: Injectable {
+         for alarm in snapshot where alarm.type == .carbsRequired {
+-            guard alarm.shouldEvaluate, !isAlarmSnoozed(alarm, at: now),
+-                  isActive(alarm, at: now, configuration: configuration)
++            guard alarm.shouldEvaluate, !Self.isAlarmSnoozed(alarm, at: now),
++                  Self.isActive(alarm, at: now, configuration: configuration)
+             else {
+@@ -415,4 +415,20 @@ final class GlucoseAlertCoordinator: Injectable {
+ 
++        trioAlertManager.issueAlert(Self.makeAlert(
++            for: alarm,
++            identifier: alertID(for: alarm),
++            valueMgDL: valueMgDL,
++            units: settingsManager.settings.units
++        ))
++    }
++
++    /// Builds the alert an alarm issues. Shared with `AlarmTester` so a test
++    /// can't drift from the real alarm.
++    static func makeAlert(
++        for alarm: GlucoseAlert,
++        identifier: Alert.Identifier,
++        valueMgDL: Decimal,
++        units: GlucoseUnits
++    ) -> Alert {
+         let title = alarm.name.isEmpty ? alarm.type.displayName : alarm.name
+-        let body = bodyText(for: alarm, valueMgDL: valueMgDL)
++        let body = bodyText(for: alarm, valueMgDL: valueMgDL, units: units)
+         let content = Alert.Content(
+@@ -422,4 +438,4 @@ final class GlucoseAlertCoordinator: Injectable {
+         )
+-        let alert = Alert(
+-            identifier: alertID(for: alarm),
++        return Alert(
++            identifier: identifier,
+             foregroundContent: content,
+@@ -430,3 +446,2 @@ final class GlucoseAlertCoordinator: Injectable {
+         )
+-        trioAlertManager.issueAlert(alert)
+     }
+@@ -480,4 +495,3 @@ final class GlucoseAlertCoordinator: Injectable {
+ 
+-    private func bodyText(for alarm: GlucoseAlert, valueMgDL: Decimal) -> String {
+-        let units = settingsManager.settings.units
++    private static func bodyText(for alarm: GlucoseAlert, valueMgDL: Decimal, units: GlucoseUnits) -> String {
+         let valueString = valueMgDL.formatted(withUnits: units)
+@@ -521,3 +535,3 @@ final class GlucoseAlertCoordinator: Injectable {
+ 
+-    private func isAlarmSnoozed(_ alarm: GlucoseAlert, at date: Date) -> Bool {
++    static func isAlarmSnoozed(_ alarm: GlucoseAlert, at date: Date) -> Bool {
+         guard let until = alarm.snoozedUntil else { return false }
+@@ -526,3 +540,3 @@ final class GlucoseAlertCoordinator: Injectable {
+ 
+-    private func isActive(_ alarm: GlucoseAlert, at date: Date, configuration: GlucoseAlertConfiguration) -> Bool {
++    static func isActive(_ alarm: GlucoseAlert, at date: Date, configuration: GlucoseAlertConfiguration) -> Bool {
+         switch alarm.activeOption {
+diff --git a/TrioTests/AlarmTesterTests.swift b/TrioTests/AlarmTesterTests.swift
+new file mode 100644
+index 0000000..e1559c1
+--- /dev/null
++++ b/TrioTests/AlarmTesterTests.swift
+@@ -0,0 +1,48 @@
++import Foundation
++import LoopKit
++import Testing
++
++@testable import Trio
++
++@Suite("Trio Alerts: AlarmTester") struct AlarmTesterTests {
++    /// Safety: a dismissed real glucose alarm snoozes its type. A test must not.
++    @Test("Dismissing a test never snoozes a real alarm") func dismissalOnlyAcknowledges() {
++        for type in GlucoseAlertType.allCases {
++            let alert = AlarmTester.makeTestAlert(for: GlucoseAlert(type: type), units: .mgdL)
++            #expect(BaseTrioAlertManager.dismissalSnoozeScope(for: alert.identifier) == .acknowledgeOnly)
++        }
++    }
++
++    @Test("A test matches the real alert except for title and identifier") func matchesRealAlert() {
++        for type in GlucoseAlertType.allCases {
++            for overrides in [true, false] {
++                for playsSound in [true, false] {
++                    var alarm = GlucoseAlert(type: type)
++                    alarm.overridesSilenceAndDND = overrides
++                    alarm.playsSound = playsSound
++                    let test = AlarmTester.makeTestAlert(for: alarm, units: .mgdL)
++                    let real = GlucoseAlertCoordinator.makeAlert(
++                        for: alarm,
++                        identifier: Alert.Identifier(managerIdentifier: "Trio", alertIdentifier: "glucose.real"),
++                        valueMgDL: alarm.glucoseLimitMgDL ?? alarm.thresholdMgDL,
++                        units: .mgdL
++                    )
++                    #expect(test.interruptionLevel == real.interruptionLevel)
++                    #expect(test.sound == real.sound)
++                    #expect(test.trigger == real.trigger)
++                    #expect(test.backgroundContent.body == real.backgroundContent.body)
++                    #expect(test.backgroundContent.title != real.backgroundContent.title)
++                    #expect(test.backgroundContent.title.contains(real.backgroundContent.title))
++                }
++            }
++        }
++    }
++
++    @Test("Each test has its own identifier, so the repeat limit can't drop it") func uniqueIdentifiers() {
++        let alarm = GlucoseAlert(type: .low)
++        let first = AlarmTester.makeTestAlert(for: alarm, units: .mgdL)
++        let second = AlarmTester.makeTestAlert(for: alarm, units: .mgdL)
++        #expect(first.identifier != second.identifier)
++        #expect(AlarmTester.isTest(alertIdentifier: first.identifier.alertIdentifier))
++    }
++}

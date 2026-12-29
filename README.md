@@ -1,0 +1,287 @@
+# Trio Patches
+
+Optional changes for [Trio](https://github.com/nightscout/Trio), the open-source automated insulin delivery app for iOS. Each `.patch` file adds one feature and is applied when the app is built.
+
+## ⚠️ Warning: do your own testing
+
+**These are unofficial, personal modifications. They are not made, reviewed or supported by the Trio team.**
+
+Trio delivers insulin, and most of these patches change how its alarms behave. An alarm that is silent, late or missed can lead to serious injury or death.
+
+- **Use them at your own risk.** There is no warranty of any kind. You are responsible for reading, building and testing the code you run.
+- **Test every alarm you rely on, on your own phone,** before you depend on it. Test with the phone locked, on silent, in every Focus you use, in your car, and with your own pump and sensor.
+- **Test again** after every Trio update, iOS update or patch change.
+- **Keep a backup.** Leave your sensor maker's own alarms on, or have another way to be alerted, at least until you have finished testing.
+- **A successful build is not proof that a patch works.** It only shows that the code compiles.
+- These patches are not medical advice. Talk to your care team about your alarm settings.
+
+## Compatible versions
+
+| Trio version | Status |
+|---|---|
+| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All six patches apply and build together. |
+| **1.1.0.21** (`dev`, commit `fec2b96`) | All six patches apply together. Not built or tested. |
+| Any other version | Not checked. A patch may fail to apply, or apply and behave differently. |
+
+Checked on December 28, 2026. Trio 1.1.0 needs iOS 17.6 or later.
+
+### What has been tested
+
+By one user, on their own iPhone. That is not proof that it works on yours.
+
+| Feature | Status |
+|---|---|
+| Home Screen pod timer | Tested |
+| Return Home after 5 minutes | Tested |
+| Alarm test buttons, with sound and with Vibrate Only | Tested |
+| Alarm sound through the car with CarPlay | Tested in a car |
+| Silence After Dismissing (adjustable time) and Vibrate While Silenced | Tested |
+| Vibrating alarms in the Live Activity on the Lock Screen | Tested |
+| Vibrate Only alarms playing their sound with CarPlay connected | Not confirmed yet |
+| Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
+
+The automated tests included in five of the patches have not been run.
+
+## The patches
+
+| File | What it does |
+|---|---|
+| [`home_screen_pod_timer.patch`](#home-screen-pod-timer) | Shows the grace period left on an expired pod |
+| [`return_home_after_5_min.patch`](#return-home-after-5-minutes) | Reopens Trio on the Home Screen after 5 minutes away |
+| [`alarm_test_buttons.patch`](#alarm-test-buttons) | Adds test buttons to each glucose alarm |
+| [`carplay_alarms.patch`](#carplay-alarms) | Plays alarms through the car when CarPlay is connected |
+| [`vibration_alarms.patch`](#vibration-alarms) | Adds a Vibrate Only option to alarms |
+| [`silence_duration.patch`](#silence-duration) | Lets you choose how long a dismissed alarm stays silent |
+
+---
+
+### Home Screen pod timer
+
+`home_screen_pod_timer.patch`
+
+**Function**
+- After a pod expires, the Home Screen shows "Grace" and the time left instead of "Replace pod". "Replace pod" appears once the grace period is over.
+- The timer text is colored: green normally, orange in the last 8 hours before expiration, and red once expired.
+- VoiceOver reads the grace period aloud.
+
+**Purpose:** An expired pod can keep delivering insulin for a limited time. "Replace pod" doesn't tell you whether you have seven hours or ten minutes.
+
+**Design theory**
+- The colors match Trio's Dexcom sensor countdown, so both timers read the same way.
+- It only changes the display. Pump control, expiration and pump alarms are untouched.
+- The 8-hour grace period is a fixed number that matches Omnipod and Medtrum. It isn't read from the pump, so don't rely on it for a pump with a different limit.
+
+---
+
+### Return Home after 5 minutes
+
+`return_home_after_5_min.patch`
+
+**Function:** If Trio has been in the background for 5 minutes or more, it reopens on the Home Screen. Pages, pop-ups and tabs left open are closed.
+
+**Purpose:** Opening Trio should show your current glucose and loop status, not a settings page you left open hours ago.
+
+**Design theory**
+- It acts only when you reopen the app, and never while you are using it.
+- Closing a page this way is the same as cancelling it. Nothing is saved, sent or delivered, so anything you hadn't saved is lost.
+- Pump, sensor and service screens are never closed, because you could be in the middle of a pod change or sensor pairing.
+- A page just opened by a shortcut stays open.
+
+---
+
+### Alarm test buttons
+
+`alarm_test_buttons.patch`
+
+**Function**
+- Each glucose alarm's page gets **Test Now** and **Test in 10 Sec**. The delay gives you time to lock the phone.
+- A pop-up first reminds you to test with every Focus you use, and has Start and Cancel buttons.
+- The page also warns you if the real alarm wouldn't sound right now, for example because it is snoozed, turned off or outside its day or night window.
+
+**Purpose:** To find out whether an alarm will reach you before you need it.
+
+**Design theory**
+- A test uses Trio's real alarm code, not a copy, so the sound, Focus override, notification and banner are the ones a real alarm uses.
+- The title starts with "TEST" so nobody mistakes it for a real low or high.
+- Dismissing a test never snoozes a real alarm, and a test can't start while a critical alarm is active.
+- It is a self-contained module, so it can be added to another alarm page with one line.
+- It tests how the alarm reaches you, not whether Trio detects a low or high correctly.
+
+---
+
+### CarPlay alarms
+
+`carplay_alarms.patch`
+
+**Function:** When CarPlay is connected, Trio also plays the alarm sound itself, so it comes through the car's speakers.
+
+**Purpose:** While CarPlay is connected, iOS mutes notification sounds from apps that aren't CarPlay apps. Without this patch, an alarm can arrive silently while you drive.
+
+**Design theory**
+- It only adds sound. The normal notification, banner and system alarm are unchanged.
+- It respects your choices: snoozed or muted alarms, and alarms with sound turned off, stay quiet.
+- iOS can hide the CarPlay connection from an app in the background until that app plays audio. Trio plays up to a second of silence, then checks. Music and navigation keep playing.
+- Critical alarms play before and after the iOS system alarm, because the system alarm can interrupt Trio's audio.
+- Trio has to be running for this to work.
+
+---
+
+### Vibration alarms
+
+`vibration_alarms.patch`
+
+**Function**
+- Adds a **Vibrate Only** switch to glucose alarms and device alarms.
+- Urgent Low Glucose doesn't get the option.
+- Turning it on shows a warning that you won't hear the alarm.
+- A vibrating alarm still shows its name and details in a pop-up notification.
+- It also shows in Trio's Live Activity on the Lock Screen, in the Dynamic Island and on Apple Watch, until you dismiss it or it no longer applies.
+- It reaches Apple Watch as a notification even while you are using your phone.
+- With Trio open on the watch, every alarm from the phone now shows there, including alarms with a sound.
+
+**Purpose:** To be alerted discreetly in meetings, classes or theaters without turning an alarm off.
+
+**Design theory**
+- Urgent Low is left out on purpose, so it can't be made vibrate-only by accident.
+- You always have to confirm the warning. Turning Vibrate Only off goes back to sound, never to a fully silent alarm.
+- iOS vibrates for a notification only if it has a sound, so Trio uses a silent sound file. If that file can't be created, the default sound plays, because too loud is safer than unnoticed.
+- For alarms set to override silence and Focus, Trio also vibrates the phone itself for about 10 seconds while it is running.
+- While CarPlay is connected, a Vibrate Only alarm plays its sound instead. In testing, iOS blocked vibration there and didn't show the alarm on the car's screen, so it would have been missed. It plays the tone last chosen for that alarm and behaves like any alarm with a sound, so keep `carplay_alarms.patch` too. Alarms silenced with Vibrate While Silenced stay quiet in the car.
+- With no sound, the alarm has to be easy to see. The Live Activity shows it in place of the glucose chart and keeps your current glucose in view.
+- Live Activity alerts use a silent sound file too. If iOS ignores it, you may hear the default alert tone.
+- iOS sends a notification to the watch only when the phone is locked or its screen is off. While you are using the phone, Trio sends vibrating alarms to its watch app directly. This needs the Trio watch app installed and works best with a Trio complication on the watch face. A copy that arrives more than 5 minutes late is dropped.
+- Apple Watch doesn't support silent notification sounds for this, so it may chime unless it is in Silent Mode.
+- A Focus can still hold these alerts back unless it allows Trio.
+- Your iPhone's own vibration settings still apply. If haptics are off in iOS, you may feel nothing.
+
+---
+
+### Silence duration
+
+`silence_duration.patch`
+
+**Function**
+- Adds **Silence After Dismissing** under Notifications. Trio normally silences a dismissed alarm for a fixed 15 minutes.
+- **Urgent Low Glucose:** None, 5, 10 or 15 minutes.
+- **All Other Alarms:** None, or 5 minutes to 2 hours.
+- **Vibrate While Silenced**, one switch for each: the notification still arrives during the silence, but only vibrates.
+
+**Purpose:** Fifteen minutes is too long for some situations and too short for others. A stubborn high may need an hour, while a low may need another alert in five minutes.
+
+**Design theory**
+- Until you change something, everything works as it does in the original app.
+- Urgent Low has its own setting with a 15-minute maximum, so a longer choice for other alarms can't affect it.
+- Vibrating reminders never extend the silence. When it ends, a glucose alarm sounds again at the next reading if you are still out of range.
+- Critical device alarms are never silenced by this setting.
+- Snooze All Alarms is separate and unchanged.
+
+**Know before you use it**
+- **Vibrate While Silenced needs `vibration_alarms.patch`.** Without it, the notification shows but doesn't vibrate.
+- **The 15-minute limit covers dismissing an Urgent Low, not every snooze.** The 1, 3 and 6 hour buttons on a notification are part of the original app and can still snooze it for longer.
+- A pump or sensor alarm that only vibrated during the silence may not sound afterward, because that depends on the device sending it again.
+
+## Files changed by each patch
+
+**New** means the patch adds the file. All other files are part of Trio, and the patch edits them. Several patches edit the same file, but in different places, so they still work in any combination.
+
+### `home_screen_pod_timer.patch`
+
+1 file, 0 new
+
+- `Trio/Sources/Modules/Home/View/Header/PumpView.swift`
+
+### `return_home_after_5_min.patch`
+
+3 files, 2 new
+
+- `Trio/Sources/Modules/Home/View/HomeRootView+ReturnHome.swift` (**New**)
+- `Trio/Sources/Modules/Home/View/HomeRootView.swift`
+- `TrioTests/ReturnHomeTests.swift` (**New**)
+
+### `alarm_test_buttons.patch`
+
+6 files, 3 new
+
+- `Trio/Sources/Modules/AlarmTest/AlarmTester.swift` (**New**)
+- `Trio/Sources/Modules/AlarmTest/View/AlarmTestSection.swift` (**New**)
+- `Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift`
+- `Trio/Sources/Services/Alerts/AlertColdStartReplay.swift`
+- `Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift`
+- `TrioTests/AlarmTesterTests.swift` (**New**)
+
+### `carplay_alarms.patch`
+
+4 files, 2 new
+
+- `Trio/Sources/Services/Alerts/CarAlarmAudio.swift` (**New**)
+- `Trio/Sources/Services/Alerts/CriticalAlertAlarmScheduler.swift`
+- `Trio/Sources/Services/Alerts/TrioAlertManager.swift`
+- `TrioTests/CarAlarmAudioTests.swift` (**New**)
+
+### `vibration_alarms.patch`
+
+23 files, 5 new
+
+- `LiveActivity/Views/LiveActivityAlarmView.swift` (**New**)
+- `LiveActivity/Views/LiveActivityView.swift`
+- `Trio Watch App Extension/Alarms/WatchAlarms.swift`
+- `Trio Watch App Extension/Alarms/WatchNotificationHandler.swift`
+- `Trio Watch App Extension/State/WatchState.swift`
+- `Trio/Resources/Sounds/vibrate_only_silence.caf` (**New**)
+- `Trio/Sources/Application/TrioApp.swift`
+- `Trio/Sources/Models/GlucoseAlerts/DeviceAlertSeverityConfig.swift`
+- `Trio/Sources/Models/GlucoseAlerts/GlucoseAlert.swift`
+- `Trio/Sources/Models/WatchMessageKeys.swift`
+- `Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmEditorView.swift`
+- `Trio/Sources/Modules/DeviceAlarms/View/DeviceAlarmsRootView.swift`
+- `Trio/Sources/Modules/GlucoseAlerts/View/Components/AlarmAudioSection.swift`
+- `Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift`
+- `Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertsRootView.swift`
+- `Trio/Sources/Services/Alerts/AlarmVibration.swift` (**New**)
+- `Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift`
+- `Trio/Sources/Services/Alerts/TrioAlertManager.swift`
+- `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift`
+- `Trio/Sources/Services/Alerts/WatchAlarmRelay.swift` (**New**)
+- `Trio/Sources/Services/LiveActivity/LiveActivityAttributes.swift`
+- `Trio/Sources/Services/LiveActivity/LiveActivityManager.swift`
+- `TrioTests/AlarmVibrationTests.swift` (**New**)
+
+### `silence_duration.patch`
+
+11 files, 3 new
+
+- `Trio/Sources/Modules/AlarmSilence/AlarmSilenceView.swift` (**New**)
+- `Trio/Sources/Modules/Settings/SettingItems.swift`
+- `Trio/Sources/Modules/Settings/View/Subviews/NotificationsView.swift`
+- `Trio/Sources/Router/Screen.swift`
+- `Trio/Sources/Services/Alerts/AlarmSilence.swift` (**New**)
+- `Trio/Sources/Services/Alerts/AlertColdStartReplay.swift`
+- `Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift`
+- `Trio/Sources/Services/Alerts/TrioAlertManager.swift`
+- `Trio/Sources/Services/Alerts/TrioModalAlertScheduler.swift`
+- `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift`
+- `TrioTests/AlarmSilenceTests.swift` (**New**)
+
+### Files edited by more than one patch
+
+Check these first if a Trio update causes a conflict.
+
+| File | Patches |
+|---|---|
+| `Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift` | `alarm_test_buttons`, `vibration_alarms` |
+| `Trio/Sources/Services/Alerts/AlertColdStartReplay.swift` | `alarm_test_buttons`, `silence_duration` |
+| `Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift` | `alarm_test_buttons`, `vibration_alarms`, `silence_duration` |
+| `Trio/Sources/Services/Alerts/TrioAlertManager.swift` | `carplay_alarms`, `vibration_alarms`, `silence_duration` |
+| `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift` | `vibration_alarms`, `silence_duration` |
+
+## How to use the patches
+
+1. Put the `.patch` files you want in the `patches` folder of your Trio fork.
+2. Build Trio as usual. The build applies every patch in the folder.
+3. Test your alarms before relying on the new build.
+
+To remove a feature, delete its patch file and build again.
+
+The patches don't depend on each other to apply, so you can use any combination. The one feature that needs a second patch is Vibrate While Silenced.
+
+If a patch doesn't fit your version of Trio, the build stops. In [zachazlett-org/Trio](https://github.com/zachazlett-org/Trio), the build log names the patch. Remove or update that patch. Don't force it to apply.
