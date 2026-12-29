@@ -39,7 +39,7 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Vibrating alarms in the Live Activity on the Lock Screen | Tested |
 | Vibrate Only alarms with CarPlay connected: the alarm shows on the car's screen and plays its sound | Tested with CarPlay |
 | Silence Everything, including the Urgent Low vibration and Sleep Focus | **Not tested.** |
-| Vibrate While Snoozed | **Not tested.** |
+| Vibrate While Snoozed | Tested |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
 The automated tests included in seven of the patches have not been run.
