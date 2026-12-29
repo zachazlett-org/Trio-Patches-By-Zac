@@ -19,11 +19,11 @@ Trio delivers insulin, and most of these patches change how its alarms behave. A
 
 | Trio version | Status |
 |---|---|
-| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All seven patches apply and build together, except that the latest change to `silence_everything.patch` (December 29, 2026) has not been built yet. |
+| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All seven patches apply and build together. |
 | **1.1.0.21** (`dev`, commit `fec2b96`) | All seven patches apply together. Not built or tested. |
 | Any other version | Not checked. A patch may fail to apply, or apply and behave differently. |
 
-Checked on December 28, 2026. Trio 1.1.0 needs iOS 17.6 or later.
+Checked on December 29, 2026. Trio 1.1.0 needs iOS 17.6 or later.
 
 ### What has been tested
 
