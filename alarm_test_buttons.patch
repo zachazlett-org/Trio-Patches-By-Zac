@@ -1,6 +1,6 @@
 diff --git a/Trio/Sources/Modules/AlarmTest/AlarmTester.swift b/Trio/Sources/Modules/AlarmTest/AlarmTester.swift
 new file mode 100644
-index 0000000..785ad26
+index 000000000..785ad2617
 --- /dev/null
 +++ b/Trio/Sources/Modules/AlarmTest/AlarmTester.swift
 @@ -0,0 +1,187 @@
@@ -193,10 +193,10 @@ index 0000000..785ad26
 +}
 diff --git a/Trio/Sources/Modules/AlarmTest/View/AlarmTestSection.swift b/Trio/Sources/Modules/AlarmTest/View/AlarmTestSection.swift
 new file mode 100644
-index 0000000..6b00dd1
+index 000000000..759194098
 --- /dev/null
 +++ b/Trio/Sources/Modules/AlarmTest/View/AlarmTestSection.swift
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,122 @@
 +import SwiftUI
 +
 +/// Drop-in test buttons for any `Form` or `List`:
@@ -226,6 +226,8 @@ index 0000000..6b00dd1
 +            footer: footer
 +        ) {
 +            buttons
++                // As tall as the taller button, so both match when one label wraps.
++                .fixedSize(horizontal: false, vertical: true)
 +                .buttonStyle(.bordered)
 +                .buttonBorderShape(.roundedRectangle(radius: 12))
 +                .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
@@ -249,7 +251,7 @@ index 0000000..6b00dd1
 +                    )
 +                }
 +                Button { pendingTest = .delayed } label: {
-+                    buttonLabel("Test in \(AlarmTester.delaySeconds) Sec", systemImage: "lock.iphone")
++                    buttonLabel("Test in \(AlarmTester.delaySeconds) Seconds", systemImage: "lock.iphone")
 +                }
 +                .alert("Test Your Focus Settings", isPresented: isPending(.delayed)) {
 +                    Button("Cancel", role: .cancel) {}
@@ -284,10 +286,11 @@ index 0000000..6b00dd1
 +            Text(title)
 +                .font(.subheadline.weight(.semibold))
 +                .monospacedDigit()
-+                .lineLimit(1)
++                .multilineTextAlignment(.center)
++                .lineLimit(2)
 +                .minimumScaleFactor(0.7)
 +        }
-+        .frame(maxWidth: .infinity)
++        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 +        .padding(.vertical, 6)
 +    }
 +
@@ -317,7 +320,7 @@ index 0000000..6b00dd1
 +    }
 +}
 diff --git a/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift b/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
-index 79a3e18..43bf03a 100644
+index 79a3e18f7..43bf03a71 100644
 --- a/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
 +++ b/Trio/Sources/Modules/GlucoseAlerts/View/GlucoseAlertEditorView.swift
 @@ -68,2 +68,3 @@ struct GlucoseAlertEditorView: View {
@@ -325,7 +328,7 @@ index 79a3e18..43bf03a 100644
 +                AlarmTestSection(alarm: working)
  
 diff --git a/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift b/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
-index 43ae497..5fcc795 100644
+index 43ae4974a..5fcc79537 100644
 --- a/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
 +++ b/Trio/Sources/Services/Alerts/AlertColdStartReplay.swift
 @@ -40,2 +40,4 @@ enum AlertColdStartReplay {
@@ -334,7 +337,7 @@ index 43ae497..5fcc795 100644
 +        if AlarmTester.isTest(alertIdentifier: entry.alertIdentifier) { return .acknowledgeSilently }
  
 diff --git a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
-index 53b3482..72231ea 100644
+index 53b34822f..72231eaf5 100644
 --- a/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
 +++ b/Trio/Sources/Services/Alerts/GlucoseAlertCoordinator.swift
 @@ -281,4 +281,4 @@ final class GlucoseAlertCoordinator: Injectable {
@@ -409,7 +412,7 @@ index 53b3482..72231ea 100644
          switch alarm.activeOption {
 diff --git a/TrioTests/AlarmTesterTests.swift b/TrioTests/AlarmTesterTests.swift
 new file mode 100644
-index 0000000..e1559c1
+index 000000000..e1559c112
 --- /dev/null
 +++ b/TrioTests/AlarmTesterTests.swift
 @@ -0,0 +1,48 @@

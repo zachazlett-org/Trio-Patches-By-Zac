@@ -101,7 +101,7 @@ There is also an optional build file, [`build_trio.yml`](#restart-the-build-when
 `alarm_test_buttons.patch`
 
 **Function**
-- Each glucose alarm's page gets **Test Now** and **Test in 10 Sec**. The delay gives you time to lock the phone.
+- Each glucose alarm's page gets **Test Now** and **Test in 10 Seconds**. The delay gives you time to lock the phone.
 - A pop-up first reminds you to test with every Focus you use, and has Start and Cancel buttons.
 - The page also warns you if the real alarm wouldn't sound right now, for example because it is snoozed, turned off or outside its day or night window.
 
