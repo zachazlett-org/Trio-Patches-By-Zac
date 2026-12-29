@@ -19,7 +19,7 @@ Trio delivers insulin, and most of these patches change how its alarms behave. A
 
 | Trio version | Status |
 |---|---|
-| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All eight patches apply together. `snooze_vibration.patch` has not been built yet; the other seven build together. |
+| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All eight patches apply and build together. |
 | **1.1.0.21** (`dev`, commit `fec2b96`) | All eight patches apply together. Not built or tested. |
 | Any other version | Not checked. A patch may fail to apply, or apply and behave differently. |
 
@@ -39,7 +39,7 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Vibrating alarms in the Live Activity on the Lock Screen | Tested |
 | Vibrate Only alarms with CarPlay connected: the alarm shows on the car's screen and plays its sound | Tested with CarPlay |
 | Silence Everything, including the Urgent Low vibration and Sleep Focus | **Not tested.** |
-| Vibrate While Snoozed | **Not tested.** Not built yet either. |
+| Vibrate While Snoozed | **Not tested.** |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
 The automated tests included in seven of the patches have not been run.
