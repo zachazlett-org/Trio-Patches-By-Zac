@@ -348,3 +348,28 @@ To remove a feature, delete its patch file and build again.
 The patches don't depend on each other to apply, so you can use any combination. The one feature that needs a second patch is Vibrate While Silenced.
 
 If a patch doesn't fit your version of Trio, the build stops. In [zachazlett-org/Trio](https://github.com/zachazlett-org/Trio), the build log names the patch. Remove or update that patch. Don't force it to apply.
+
+## Restart the build when GitHub has no Mac
+
+[`build_trio.yml`](build_trio.yml)
+
+GitHub sometimes has no Mac free, and the build fails after waiting 15 minutes. This file replaces Trio's own build file and starts the build again by itself when that happens. It is optional, and the patches work without it.
+
+**Function**
+- Starts a new build about a minute after a build fails because it couldn't get a Mac.
+- Gives up after 40 retries, about 11 hours if every wait is 15 minutes. To change that, edit the number after `MAX_RETRIES`.
+- Doesn't retry any other failure, such as an error in the code or a certificate problem. Those need fixing first.
+- Shows the retry number in the build's name, for example "Build Trio (main) retry 3".
+
+**Install it**
+1. In your Trio fork on GitHub, open `.github/workflows/build_trio.yml`.
+2. Replace everything in it with the contents of the `build_trio.yml` here, and commit.
+3. Start **4. Build Trio** as usual. Leave the retry number at 0.
+
+**Good to know**
+- It is Trio 1.1.0's build file with only the retry added. Don't use it with another version, because Trio's own build file may have changed.
+- If you have edited your build file, copy the retry parts over instead, or you will lose your edits. They are the `retry` input at the top, the `run-name` line, the `retry_missing_runner` job and the two changed lines in the `missing_runner` job.
+- To stop the retries, cancel the build that is waiting. If GitHub starts another one anyway, cancel that too.
+- Retries work only for builds you start by hand on GitHub, not on Codemagic.
+- It is not a patch, so putting it in the `patches` folder does nothing.
+- The retry has been used for real builds in [zachazlett-org/Trio](https://github.com/zachazlett-org/Trio), whose build file also has changes for its patches. This version, without those changes, has not been run.
