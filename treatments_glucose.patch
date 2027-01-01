@@ -1,0 +1,106 @@
+diff --git a/Trio/Sources/Modules/Treatments/View/ForecastChart.swift b/Trio/Sources/Modules/Treatments/View/ForecastChart.swift
+index db32d4b60..9aec91347 100644
+--- a/Trio/Sources/Modules/Treatments/View/ForecastChart.swift
++++ b/Trio/Sources/Modules/Treatments/View/ForecastChart.swift
+@@ -42,4 +42,9 @@ struct ForecastChart: View {
+ 
+-        return HStack {
+-            HStack {
++        // Tighter than the default spacing, so four badges fit on one line.
++        return HStack(spacing: 0) {
++            currentGlucoseBadge
++
++            Spacer(minLength: 4)
++
++            HStack(spacing: 4) {
+                 Image(systemName: "syringe.fill")
+@@ -49,3 +54,4 @@ struct ForecastChart: View {
+             .foregroundStyle(.blue)
+-            .padding(8)
++            .padding(.vertical, 8)
++            .padding(.horizontal, 6)
+             .background {
+@@ -58,5 +64,5 @@ struct ForecastChart: View {
+ 
+-            Spacer()
++            Spacer(minLength: 4)
+ 
+-            HStack {
++            HStack(spacing: 4) {
+                 Image(systemName: "fork.knife")
+@@ -66,3 +72,4 @@ struct ForecastChart: View {
+             .foregroundStyle(.orange)
+-            .padding(8)
++            .padding(.vertical, 8)
++            .padding(.horizontal, 6)
+             .background {
+@@ -75,5 +82,5 @@ struct ForecastChart: View {
+ 
+-            Spacer()
++            Spacer(minLength: 4)
+ 
+-            HStack {
++            HStack(spacing: 4) {
+                 Image(systemName: "arrow.right.circle")
+@@ -95,3 +102,4 @@ struct ForecastChart: View {
+             .foregroundStyle(.primary)
+-            .padding(8)
++            .padding(.vertical, 8)
++            .padding(.horizontal, 6)
+             .background {
+@@ -101,2 +109,50 @@ struct ForecastChart: View {
+         }
++        .lineLimit(1)
++        .minimumScaleFactor(0.6)
++    }
++
++    /// Latest reading, colored like the points in the chart below. Dashes once it is 12
++    /// minutes old, like on the Home Screen, so an old number isn't mistaken for a current one.
++    private var currentGlucoseBadge: some View {
++        // Redrawn every minute, because no new reading arrives to do it when the sensor drops out.
++        TimelineView(.everyMinute) { _ in
++            let glucose = freshGlucose
++            let color: Color = glucose.map { glucoseColor(for: $0) } ?? .secondary
++
++            HStack(spacing: 4) {
++                Image(systemName: "drop.fill")
++                Text(glucose.map { glucoseText(for: $0) } ?? "--")
++                    .fontWeight(.bold)
++            }
++            .font(.footnote)
++            .foregroundStyle(color)
++            .padding(.vertical, 8)
++            .padding(.horizontal, 6)
++            .background {
++                RoundedRectangle(cornerRadius: 10)
++                    .fill(color.opacity(0.2))
++            }
++            .accessibilityElement(children: .ignore)
++            .accessibilityLabel(Text("Current glucose"))
++            .accessibilityValue(
++                glucose.map { Text(verbatim: "\(glucoseText(for: $0)) \(state.units.rawValue)") } ?? Text("Glucose unavailable")
++            )
++        }
++    }
++
++    private var freshGlucose: Int? {
++        guard let latest = state.latestGlucose, let date = latest.date,
++              Date().timeIntervalSince(date) < 12 * 60
++        else { return nil }
++        return Int(latest.glucose)
++    }
++
++    private func glucoseText(for glucose: Int) -> String {
++        glucose == 400 ? String(localized: "HIGH") : glucose.formatted(for: state.units)
++    }
++
++    private func glucoseColor(for glucose: Int) -> Color {
++        if Decimal(glucose) > state.highGlucose { return .staticHigh }
++        if Decimal(glucose) < state.lowGlucose { return .staticLow }
++        return .staticInRange
+     }
+@@ -104,3 +160,3 @@ struct ForecastChart: View {
+     @ViewBuilder private func eventualGlucoseBadge(for eventualBG: Int) -> some View {
+-        HStack {
++        HStack(spacing: 4) {
+             Text(eventualBG.formatted(for: state.units))

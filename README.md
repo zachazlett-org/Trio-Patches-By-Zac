@@ -19,11 +19,12 @@ Trio delivers insulin, and most of these patches change how its alarms behave. A
 
 | Trio version | Status |
 |---|---|
-| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All eight patches apply and build together. |
-| **1.1.0.21** (`dev`, commit `fec2b96`) | All eight patches apply together. Not built or tested. |
+| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All nine patches apply together. `treatments_glucose.patch` has not been built yet; the other eight build together. |
+| **1.1.0.21** (`dev`, commit `fec2b96`) | All except `treatments_glucose.patch` apply together. Not built or tested. |
+| **1.1.0.32** (`dev`, commit `cae0c29`) | All except `carplay_alarms.patch` and `treatments_glucose.patch` apply together. Not built or tested. |
 | Any other version | Not checked. A patch may fail to apply, or apply and behave differently. |
 
-Checked on December 29, 2026. Trio 1.1.0 needs iOS 17.6 or later.
+Checked on January 1, 2027. Trio 1.1.0 needs iOS 17.6 or later.
 
 ### What has been tested
 
@@ -41,6 +42,7 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Silence Everything: required Sleep Focus setup, turning alarms back on from the red bell, and Sleep Focus ending it | Tested |
 | Silence Everything: Urgent Low vibrating, and alarms sounding again when it ends | **Not tested.** Don't rely on it until you have tested it. |
 | Vibrate While Snoozed | Tested |
+| Current glucose on the Treatments screen | **Not tested.** Not built yet either. |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
 The automated tests included in seven of the patches have not been run.
@@ -57,6 +59,7 @@ The automated tests included in seven of the patches have not been run.
 | [`silence_duration.patch`](#silence-duration) | Lets you choose how long a dismissed alarm stays silent |
 | [`snooze_vibration.patch`](#snooze-vibration) | Lets alarms vibrate during Snooze All Alarms |
 | [`silence_everything.patch`](#silence-everything) | Silences every alarm for a set time, behind Face ID |
+| [`treatments_glucose.patch`](#treatments-glucose) | Shows your current glucose at the top of the Treatments screen |
 
 There is also an optional build file, [`build_trio.yml`](#restart-the-build-when-github-has-no-mac), which restarts the build by itself when GitHub has no Mac free. It isn't a patch and is installed differently.
 
@@ -256,6 +259,27 @@ Trio can't tell if you remove the filter later, so keep it there.
 - It can't silence your sensor maker's app, a pump or pod that beeps, or alarms the Trio watch app raises itself.
 - The alarm test buttons don't work during the silence.
 
+---
+
+### Treatments glucose
+
+`treatments_glucose.patch`
+
+**Function**
+- Shows your current glucose at the top of the Treatments screen, next to insulin on board, carbs on board and the forecast.
+- Colors it like the dots in the chart below: green in range, purple when high, red when low.
+- Shows `--` once the latest reading is 12 minutes old.
+
+**Purpose:** To see your glucose while you enter carbs or a bolus, without going back to the Home Screen.
+
+**Design theory**
+- It only changes what is shown. The bolus calculation is the same.
+- An old reading is hidden, as on the Home Screen, so you don't dose from it by mistake.
+- It has no unit, because the forecast beside it shows one and space is tight. The badges sit closer together and shrink if they don't fit.
+
+**Know before you use it**
+- It works with Trio 1.1.0 only. The `dev` version has changed this row.
+
 ## Files changed by each patch
 
 **New** means the patch adds the file. All other files are part of Trio, and the patch edits them. Several patches edit the same file, but in different places, so they still work in any combination.
@@ -363,6 +387,12 @@ Trio can't tell if you remove the filter later, so keep it there.
 - `Trio/Sources/Services/Alerts/TrioUserNotificationAlertScheduler.swift`
 - `Trio/Sources/Services/Alerts/UrgentLowVibration.swift` (**New**)
 - `TrioTests/TotalSilenceTests.swift` (**New**)
+
+### `treatments_glucose.patch`
+
+1 file, 0 new
+
+- `Trio/Sources/Modules/Treatments/View/ForecastChart.swift`
 
 ### Files edited by more than one patch
 
