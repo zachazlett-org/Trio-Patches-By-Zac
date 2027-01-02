@@ -43,6 +43,7 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Silence Everything: Urgent Low vibrating, and alarms sounding again when it ends | **Not tested.** Don't rely on it until you have tested it. |
 | Vibrate While Snoozed | Tested |
 | Current glucose on the Treatments screen | **Not tested.** |
+| Stopping a vibrating alarm with an AirPods swipe or press | **Not tested.** |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
 The automated tests included in seven of the patches have not been run.
@@ -148,6 +149,7 @@ There is also an optional build file, [`build_trio.yml`](#restart-the-build-when
 - It also shows in Trio's Live Activity on the Lock Screen, in the Dynamic Island and on Apple Watch, until you dismiss it or it no longer applies.
 - It reaches Apple Watch as a notification even while you are using your phone.
 - With Trio open on the watch, every alarm from the phone now shows there, including alarms with a sound.
+- With AirPods connected, a stem **swipe** stops the vibration and dismisses a glucose alarm for its usual time. A stem **press** only stops the vibration.
 
 **Purpose:** To be alerted discreetly in meetings, classes or theaters without turning an alarm off.
 
@@ -163,6 +165,11 @@ There is also an optional build file, [`build_trio.yml`](#restart-the-build-when
 - Apple Watch doesn't support silent notification sounds for this, so it may chime unless it is in Silent Mode.
 - A Focus can still hold these alerts back unless it allows Trio.
 - Your iPhone's own vibration settings still apply. If haptics are off in iOS, you may feel nothing.
+- iOS doesn't send AirPods gestures to an app in the background, so Trio looks for what they cause: a volume change (swipe), or other audio starting or stopping (press). iOS may not report these reliably.
+- **With AirPods connected, any volume change counts as a swipe,** including the iPhone's volume buttons, from about 2 to 12 seconds after an alarm starts. Changing the volume then can dismiss a glucose alarm, such as Low Glucose.
+- A press still plays or pauses your audio. A phone call can look like a press, so a press never dismisses an alarm.
+- Pump and sensor alarms are never dismissed this way. Urgent Low vibrating during Silence Everything can't be stopped this way.
+- The swipe needs AirPods Pro 2, AirPods Pro 3 or AirPods 5 with the Wireless Charging Case. It does nothing if the volume is already at its limit.
 
 ---
 

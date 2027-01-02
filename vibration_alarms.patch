@@ -369,10 +369,10 @@ index 5e45e1a46..e2be81181 100644
                  }
 diff --git a/Trio/Sources/Services/Alerts/AlarmVibration.swift b/Trio/Sources/Services/Alerts/AlarmVibration.swift
 new file mode 100644
-index 000000000..50bdf5919
+index 000000000..228e4dc9d
 --- /dev/null
 +++ b/Trio/Sources/Services/Alerts/AlarmVibration.swift
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,372 @@
 +import AudioToolbox
 +import AVFoundation
 +import Combine
@@ -500,15 +500,60 @@ index 000000000..50bdf5919
 +    }
 +}
 +
++/// Recognizes AirPods stem gestures from their side effects. iOS sends the presses
++/// themselves only to the app whose media is playing, and a background app can't
++/// become that app without the other one stopping first. What Trio can see is that
++/// the volume changes (swipe) and that other audio starts or stops (press).
++struct StemGestures {
++    enum Gesture: Equatable {
++        case swipe
++        /// Less certain: a call or Siri reading a notification looks the same.
++        case press
++    }
++
++    struct Headphones: Equatable {
++        let route: String
++        let volume: Float
++        let isOtherAudioPlaying: Bool
++    }
++
++    /// Each route has its own volume, which can take a moment to settle after a switch.
++    static let settlingLooks = 3
++
++    private var baseline: Headphones?
++    private var looks = 0
++
++    /// - Parameter headphones: what is connected now, or nil without wireless headphones.
++    mutating func next(_ headphones: Headphones?) -> Gesture? {
++        guard let headphones, let last = baseline, last.route == headphones.route else {
++            baseline = headphones
++            looks = 1
++            return nil
++        }
++        defer { baseline = headphones }
++        guard looks >= Self.settlingLooks else {
++            looks += 1
++            return nil
++        }
++        if abs(headphones.volume - last.volume) > 0.001 { return .swipe }
++        return headphones.isOtherAudioPlaying != last.isOtherAudioPlaying ? .press : nil
++    }
++}
++
 +/// Vibrates the phone itself, the same way `CriticalAlertAudioPlayer` plays sounds:
 +/// for alarms with Override Silence & Focus on, whose notification can be held back
 +/// by a Focus. Also finds out whether CarPlay is connected, where a Vibrate Only alarm
 +/// plays its sound instead (`CarSound`). Only works while Trio is running.
++///
++/// With AirPods connected, a stem swipe stops the vibration and dismisses a glucose
++/// alarm; a press only stops the vibration (`StemGestures`).
 +@MainActor final class AlarmVibrator {
 +    static let shared = AlarmVibrator()
 +
 +    /// One vibration a second.
 +    static let repeats = 10
++    /// How often a stem gesture is looked for.
++    private static let looksPerSecond = 4
 +
 +    /// The alert that is vibrating, or nil.
 +    private var owner: Alert.Identifier?
@@ -537,7 +582,9 @@ index 000000000..50bdf5919
 +
 +            let isInCar = await silence.reachesCar()
 +            if Task.isCancelled { return }
-+            guard isInCar || !onlyInCar else {
++            // Otherwise its notification vibrated, and there is only a swipe to wait for.
++            var isVibrating = isInCar || !onlyInCar
++            if !isVibrating, await silence.headphones() == nil {
 +                finish(identifier)
 +                return
 +            }
@@ -549,15 +596,43 @@ index 000000000..50bdf5919
 +                finish(identifier)
 +                return
 +            }
-+            info(.alerts, "Alert \(identifier.value) vibrating, CarPlay \(isInCar ? "connected" : "not connected")")
++            if isVibrating {
++                info(.alerts, "Alert \(identifier.value) vibrating, CarPlay \(isInCar ? "connected" : "not connected")")
++            }
 +
-+            for _ in 0 ..< Self.repeats {
-+                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
-+                try? await Task.sleep(for: .seconds(1))
++            var gestures = StemGestures()
++            for look in 0 ..< Self.repeats * Self.looksPerSecond {
++                if isVibrating, look % Self.looksPerSecond == 0 {
++                    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
++                }
++                switch gestures.next(await silence.headphones()) {
++                case .swipe:
++                    if Task.isCancelled { return }
++                    info(.alerts, "Alert \(identifier.value) stopped by an AirPods swipe")
++                    finish(identifier)
++                    if Self.isDismissedBySwipe(identifier) {
++                        await CriticalAlertAcknowledgementBridge.shared.acknowledge(identifier)
++                    }
++                    return
++                case .press:
++                    if isVibrating { info(.alerts, "Alert \(identifier.value) stopped vibrating, AirPods press") }
++                    isVibrating = false
++                case nil:
++                    break
++                }
++                try? await Task.sleep(for: .milliseconds(1000 / Self.looksPerSecond))
 +                if Task.isCancelled { return }
 +            }
 +            finish(identifier)
 +        }
++    }
++
++    /// Glucose alarms come back after their silence if they still apply, and tests are
++    /// harmless. Pump and sensor alarms may not come back, so those stay on screen.
++    nonisolated static func isDismissedBySwipe(_ identifier: Alert.Identifier) -> Bool {
++        guard identifier.managerIdentifier == BaseTrioAlertManager.managerIdentifier else { return false }
++        return GlucoseAlertType(slug: identifier.alertIdentifier) != nil
++            || identifier.alertIdentifier.hasPrefix("alarmTest.") // alarm_test_buttons.patch
 +    }
 +
 +    private func finish(_ identifier: Alert.Identifier) {
@@ -581,11 +656,14 @@ index 000000000..50bdf5919
 +private final class SilentLoop: @unchecked Sendable {
 +    private let queue = DispatchQueue(label: "org.nightscout.Trio.AlarmVibration", qos: .userInteractive)
 +    private var player: AVAudioPlayer?
++    private var volumeObservation: NSKeyValueObservation?
 +
 +    func start() {
 +        queue.async {
 +            do {
 +                let session = AVAudioSession.sharedInstance()
++                // iOS keeps `outputVolume` up to date only while it is observed.
++                self.volumeObservation = session.observe(\.outputVolume) { _, _ in }
 +                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
 +                try session.setActive(true, options: [])
 +                let player = try AVAudioPlayer(data: SilentAlarmSound.wav())
@@ -616,8 +694,28 @@ index 000000000..50bdf5919
 +        return false
 +    }
 +
++    /// The wireless headphones in use, or nil.
++    func headphones() async -> StemGestures.Headphones? {
++        await withCheckedContinuation { continuation in
++            queue.async {
++                let session = AVAudioSession.sharedInstance()
++                let ports: [AVAudioSession.Port] = [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP]
++                let output = session.currentRoute.outputs.first { ports.contains($0.portType) }
++                continuation.resume(returning: output.map {
++                    StemGestures.Headphones(
++                        route: $0.uid,
++                        volume: session.outputVolume,
++                        isOtherAudioPlaying: session.isOtherAudioPlaying
++                    )
++                })
++            }
++        }
++    }
++
 +    func stop() {
 +        queue.async {
++            self.volumeObservation?.invalidate()
++            self.volumeObservation = nil
 +            self.player?.stop()
 +            self.player = nil
 +        }
@@ -916,10 +1014,10 @@ index e0ec99115..4d13c353e 100644
  }
 diff --git a/TrioTests/AlarmVibrationTests.swift b/TrioTests/AlarmVibrationTests.swift
 new file mode 100644
-index 000000000..b41baa23b
+index 000000000..988129918
 --- /dev/null
 +++ b/TrioTests/AlarmVibrationTests.swift
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,147 @@
 +import AVFoundation
 +import Foundation
 +import LoopKit
@@ -946,6 +1044,34 @@ index 000000000..b41baa23b
 +            alarm.vibrates = true
 +            #expect(alarm.alertSound == .vibrate)
 +        }
++    }
++
++    private func looks(_ states: [(String, Float, Bool)?]) -> [StemGestures.Gesture?] {
++        var gestures = StemGestures()
++        return states.map { state in
++            gestures.next(state.map { StemGestures.Headphones(route: $0.0, volume: $0.1, isOtherAudioPlaying: $0.2) })
++        }
++    }
++
++    @Test("A swipe changes the volume, a press starts or stops other audio") func stemGestures() {
++        let quiet: (String, Float, Bool)? = ("AirPods", 0.5, false)
++        #expect(looks([quiet, quiet, quiet, quiet, ("AirPods", 0.4, false)]).last == StemGestures.Gesture.swipe)
++        #expect(looks([quiet, quiet, quiet, quiet, ("AirPods", 0.5, true)]).last == StemGestures.Gesture.press)
++        #expect(looks([quiet, quiet, quiet, quiet, quiet]).allSatisfy { $0 == nil })
++    }
++
++    @Test("Switching to the AirPods, or their volume settling, is not a gesture") func stemSettling() {
++        let found = looks([("Other", 0.9, false), ("AirPods", 0.5, false), ("AirPods", 0.4, false), nil, ("AirPods", 0.3, false)])
++        #expect(found.allSatisfy { $0 == nil })
++    }
++
++    @Test("A swipe dismisses glucose alarms, never pump or other alerts") func swipeDismissal() {
++        func dismisses(_ manager: String, _ id: String) -> Bool {
++            AlarmVibrator.isDismissedBySwipe(Alert.Identifier(managerIdentifier: manager, alertIdentifier: id))
++        }
++        #expect(dismisses("Trio", "glucose.high.1"))
++        #expect(!dismisses("Trio", "notLooping"))
++        #expect(!dismisses("Omni:pumpFault", "glucose.high.1"))
 +    }
 +
 +    @Test("Play Sound wins over vibrate") func soundWins() {
