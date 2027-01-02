@@ -19,7 +19,7 @@ Trio delivers insulin, and most of these patches change how its alarms behave. A
 
 | Trio version | Status |
 |---|---|
-| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All nine patches apply together. `treatments_glucose.patch` has not been built yet; the other eight build together. |
+| **1.1.0** (`main`, commit `3491b2b`) | Written for this version. All nine patches apply and build together. |
 | **1.1.0.21** (`dev`, commit `fec2b96`) | All except `treatments_glucose.patch` apply together. Not built or tested. |
 | **1.1.0.32** (`dev`, commit `cae0c29`) | All except `carplay_alarms.patch` and `treatments_glucose.patch` apply together. Not built or tested. |
 | Any other version | Not checked. A patch may fail to apply, or apply and behave differently. |
@@ -42,7 +42,7 @@ By one user, on their own iPhone. That is not proof that it works on yours.
 | Silence Everything: required Sleep Focus setup, turning alarms back on from the red bell, and Sleep Focus ending it | Tested |
 | Silence Everything: Urgent Low vibrating, and alarms sounding again when it ends | **Not tested.** Don't rely on it until you have tested it. |
 | Vibrate While Snoozed | Tested |
-| Current glucose on the Treatments screen | **Not tested.** Not built yet either. |
+| Current glucose on the Treatments screen | **Not tested.** |
 | Alarms on Apple Watch | **Not tested.** Don't rely on it until you have tested it on your own watch. |
 
 The automated tests included in seven of the patches have not been run.
